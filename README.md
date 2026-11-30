@@ -11,11 +11,11 @@
    该路径不调用任何 CLS 方法。
 2. **OSD-side CLS baseline**：Coordinator 保留全局 HNSW 搜索控制；Ceph CLS 在 OSD 内执行局部向量读取、距离计算、label 查询和原子邻接 patch。
 
-一次更新采用“旧节点标记 stale + 新节点重新插入全局图”的语义，而不是原地覆写向量。该设计能够暴露真实的全图在线更新成本。
+一次覆盖更新先插入新节点并修补邻接，再通过标签 CAS 切换当前版本，将旧节点标记为 stale。
 
-现有实验表明：计算侧路径的距离阶段主要耗时在候选向量搬运；距离算子下沉后，纯距离计算已不是主瓶颈，主要成本转移到碎片化 `cls_exec` 的网络往返/OSD 排队、跨 owner 邻接 patch，以及 global meta 的 CAS 竞争。
+四数据集高召回基线已完成 12 对、24 个合格 case。OSD/CLS 相对同期 Compute 的平均更新延迟降低 22.59%–29.36%。OSD 的距离访问仍占更新耗时的 90.22%–92.52%，主要成本为细粒度对象调用和对象内取数。单 Coordinator、四 worker 下，全局元数据约为 2.25–2.37 ms/次更新。 [四数据集高召回基线报告](docs/reports/high-recall-baseline-four-dataset-report-2026-11-30.md)
 
-后续研究围绕三层优化展开：图结构感知的数据布局、两级请求聚合与拥塞感知调度、以及将高频状态下沉到 shard-local 的元数据协议。
+历史 5A 已实现异步对象读取和同对象只读微批。下一轮在高召回配置下分别测量异步重叠与微批收益，并用固定轨迹评估图结构感知布局能否减少每步对象扇出。 [现行实施方案](docs/optimization-implementation-plan.md)
 
 ## 目录结构
 
@@ -66,7 +66,9 @@ CEPH_USE_SUDO=true EXPECTED_CEPH_FSID="$(sudo -n ceph fsid)" scripts/cleanup-exp
 
 一次性清理旧实验遗留的 `ghnsw_*` 池时，额外添加 `--include-legacy-ghnsw`。脚本只删除精确白名单中的实验池，且仅在全部 OSD 为 `up/in`、全部 PG 为 `active+clean` 时执行；清理后会再次等待并检查集群。BlueStore 空间回收是异步的，已有 slow-op 告警可能在统计窗口结束前继续显示，其他健康告警也不会被脚本静默或屏蔽。清理成功但整体健康状态仍非 `HEALTH_OK` 时，脚本返回状态码 3 并打印剩余告警。
 
-`scripts/run-ppt-baselines.sh` 默认运行 `osd compute` 两条路径和全部四个数据集。
+当前正式配置、两批基线工件及下一轮实验入口见[实验手册](docs/experiment-runbook.md#当前正式基线与下一轮实验)。
+
+历史 PPT 的复现脚本 `scripts/run-ppt-baselines.sh` 默认运行 `osd compute` 两条路径和全部四个数据集。
 使用空格分隔的 `MODES` 与 `DATASETS` 可以只运行指定子集，例如：
 
 ```bash

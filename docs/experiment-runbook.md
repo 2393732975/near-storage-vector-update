@@ -4,13 +4,45 @@
 keyring、日志和原始结果只保存在本机，不提交 Git。实验脚本会删除并重建
 `nsvu_*` 池，同一集群任何时刻只能运行一个 runner。
 
+## 当前正式基线与下一轮实验
+
+截至 2026-11-30，四数据集高召回基线已完成 **12 个配对、24 个合格 case**。同轮
+Compute 与 OSD/CLS 使用同一冻结图，各自独立导入后执行同一批覆盖更新。第 1、3 轮
+先跑 Compute，第 2 轮先跑 OSD/CLS。环境为 Ceph Quincy `17.2.8`，4 个 owner
+映射到 `osd.0/2/3/4`，每池单 PG、单副本。每轮用一个 Coordinator 和 4 个更新
+worker，固定 `frontier_window=1`，关闭自适应 frontier、跨更新微批和按目标限流。
+复核口径见[四数据集高召回基线实验报告](reports/high-recall-baseline-four-dataset-report-2026-11-30.md)。
+
+| 数据集 | `M` / `efConstruction` / `efUpdate` / `efQuery` | 每 case 更新 / 终态查询 | 已完成工件目录 |
+| --- | --- | --- | --- |
+| Deep100M | 16 / 200 / 256 / 256 | 2,000 / 1,000 | `results/high-recall-formal-auto-resume-20261126T113624.245041Z/` |
+| GIST1M | 16 / 200 / 256 / 256 | 400 / 400 | 同上 |
+| SIFT100M | 16 / 200 / 256 / 256 | 2,000 / 1,000 | 同上 |
+| Text2Image10M | 32 / 400 / 2,048 / 2,048 | 2,000 / 1,000 | `results/text2image10m-retune-20261127T044706Z/formal-paired-run/` |
+
+复核时读取各目录的 `formal-summary.json` 或 `retune-summary.json`、`manifest.json`
+和 `graphs.json`，并在 `pilot/cases/<dataset>/rep-<n>/<route>/` 核对 `case.json`、
+`update.json`、`updates.jsonl`、`final-score.json` 和 `checker.json`。终态验收核对
+固定成功更新数、全量 checker、查询与动态真值哈希，要求两路 Recall@10 均至少
+90%，同轮绝对差不超过 0.5 个百分点。统一参数批次里 Text2Image10M 的旧配置 case
+用于诊断，正式 Text2Image10M 对照取重测目录。
+
+下一轮在高召回配置下做同期 OSD-only 消融。同步 OSD/CLS 为当期控制，比较只并行
+执行独立对象读，以及异步执行加同对象微批，冻结同轮图、更新和查询输入。执行器
+单独开关及三组高召回 runner 待实现。同对象聚合以 `(owner, chunk)` 为边界。核对
+终态 Recall 和全量 checker，并单列每次更新的物理距离 RPC、每 RPC 子请求数、
+队列等待、P99 和吞吐。实验矩阵和次序见[优化实施方案](optimization-implementation-plan.md)。
+
+下文 PPT runner 与阶段 0/1/5A/6 命令用于追溯历史实验。当前高召回对照以本节
+两批冻结工件为准。采用四 OSD 布局前，按运行清单核对实际 OSD、PG 健康和映射。
+
 ## 1. 实验与入口对应关系
 
 | 实验 | 目的 | 模式 | 入口 |
 | --- | --- | --- | --- |
-| PPT 第 4–5 页背景实验 | 测量计算节点拉回候选向量的数据移动开销 | `compute` | `scripts/run-ppt-baselines.sh` |
-| PPT OSD/CLS baseline | 测量距离算子下沉后的更新性能和阶段开销 | `osd` | `scripts/run-ppt-baselines.sh` |
-| 同轮 compute/OSD 对照 | 在同一提交和集群配置下获取两条路径结果 | `compute osd` | `scripts/run-ppt-baselines.sh` |
+| 历史 PPT 背景实验 | 测量计算节点拉回候选向量的数据移动开销 | `compute` | `scripts/run-ppt-baselines.sh` |
+| 历史 PPT OSD/CLS baseline | 测量距离算子下沉后的更新性能和阶段开销 | `osd` | `scripts/run-ppt-baselines.sh` |
+| 历史 PPT 同轮 compute/OSD 对照 | 在同一提交和集群配置下获取两条路径结果 | `compute osd` | `scripts/run-ppt-baselines.sh` |
 | 阶段 0 正确性验收 | 三轮 OSD 更新，并在每轮后检查图一致性 | `osd` | `scripts/run-phase0-validation.sh` |
 | 阶段耗时汇总 | 汇总已有 `update.json`，不访问集群 | 两者均可 | `scripts/summarize-stage-costs.py` |
 
@@ -52,8 +84,9 @@ ceph --keyring "$CEPH_KEYRING" osd stat
 ceph --keyring "$CEPH_KEYRING" pg stat
 ```
 
-要求所有 OSD 为 `up/in`，所有 PG 为 `active+clean`。不得通过屏蔽健康告警来满足
-实验条件。
+要求实验声明的活动 OSD 为 `up/in`，声明排除的 OSD 与清单一致，所有 PG 为
+`active+clean`。历史五 OSD 复现则要求对应的五个活动 OSD 均为 `up/in`。
+不得通过屏蔽健康告警来满足实验条件。
 
 ## 3. 数据集参数与目录
 
@@ -442,6 +475,8 @@ scripts/run-phase0-validation.sh --confirm-reset
 
 ### 阶段 5A 执行器线程与更新并发度消融
 
+本节及其后的固定轨迹、正式 A/B 和阶段 6 扫描属于历史五 OSD 配置。
+
 三轮 250 μs 重复门禁通过后，使用专用 runner 先扫描执行器线程
 `1/2/5/10`（更新并发度固定为 4），再从通过性能与配对 Recall 门禁的配置中选择
 平均延迟最低者，扫描更新并发度 `1/2/4/8`。每个配置都会独立重建实验池并重新
@@ -579,6 +614,9 @@ python3 scripts/summarize-stage-costs.py "$run_root" \
 口径见[阶段耗时与数据移动打点](stage-profiling.md)。
 
 ### 高召回正式重测自动续跑
+
+上文登记的高召回正式批次已经收口。下列命令用于追溯当时的续跑过程。后续新实验
+使用各自的运行清单及冻结输入。
 
 从仓库根目录用正式实验的 Python 环境运行。脚本从 `results/high-recall-formal.latest-launch.json` 读取最近一次停止的正式批次及其冻结 runner。
 

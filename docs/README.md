@@ -5,6 +5,7 @@
 
 ## 当前文档
 
+- [近存储向量更新优化实施方案](optimization-implementation-plan.md) 更新于 2026-11-30。记录已完成的高召回基线、两级聚合现状，以及异步读消融、图布局验证和正式验收。
 - [四数据集高召回向量更新基线实验报告](reports/high-recall-baseline-four-dataset-report-2026-11-30.md) 汇总四个数据集的 24 个合格 case，记录 Text2Image10M 调参、逐轮 Compute 与 OSD/CLS 结果、距离和元数据瓶颈、尾延迟与实验周转。
 - [源码阅读指南](source-reading-guide.md)：从 ID 与对象布局、基础图导入、在线更新调用链到 CLS、只读执行器、检查器和实验门禁，附源码定位、流程图、阅读顺序与验证练习。
 - [三数据集高召回基线三轮结果与瓶颈分析](reports/high-recall-baseline-three-dataset-bottlenecks-2026-11-27.md)：汇总 Deep100M、GIST1M、SIFT100M 的 18 个合格 case，分析距离与元数据、逐轮 P99、尾部工作量、导入和质量验收周转，并保留质量与因果解释的边界。
@@ -12,10 +13,9 @@
 - [Compute 与 OSD/CLS Baseline 实现对照报告](reports/compute-osd-baseline-architecture-2026-11-23.md) 逐模块说明两路的共用流程、HNSW 搜索、对象读写和验收，并对照 Deep100M 正式重测的首轮结果。
 - [HNSW 元数据管理与 Ceph CRUSH 对象放置报告](reports/metadata-management-and-crush-placement-2026-11-23.md) 解释向量与 OMAP 的同对象布局、label 与全局元数据、覆盖更新顺序，并给出 Deep100M 的实际 PG 和 OSD 映射。
 - [实验复现与数据准备手册](experiment-runbook.md)：数据获取、参数、运行命令、结果汇总和安全清理。
-- [高召回 Compute / OSD baseline 重测执行计划](high-recall-baseline-execution-plan-2026-11-17.md)：用户授权在故障盘停用后继续，已制定四 owner→OSD 0/2/3/4 的新组恢复流程。复用本地图，重测 GIST 导入配置并继续 Deep 资格；旧五盘远端结果不复用，正式 24-case 尚未启动。
-- [高召回准备任务停止诊断与 SSD 维修排查](reports/baseline-preparation-stop-diagnosis-2026-11-19.md)：恢复任务因 osd.1 新慢告警停止；对应 SSD 在排除数据库预设后仍报健康失败，授权短自检也失败。已备份单副本实验池，设备尚未修复，需厂商诊断或换盘；Deep 实际导入尚未开始。
-- [故障 osd.1 数据迁移与停用记录](reports/osd1-data-evacuation-report-2026-11-19.md)：已完成 8 池备份及前后 SHA-256 校验，39 PG clean；故障 OSD 已 down/out 并禁用自启，其余四个 OSD 正常。原五 OSD 实验布局已改变，继续暂停。
-- [优化实施方案](optimization-implementation-plan.md)：阶段依赖、目标架构、验收门槛和消融设计。
+- [高召回 Compute / OSD baseline 重测结项与执行记录](high-recall-baseline-execution-plan-2026-11-17.md) 24 个正式 case 已验收。包含四数据集参数、两批冻结工件与历史恢复流程。
+- [高召回准备任务停止诊断与 SSD 维修排查](reports/baseline-preparation-stop-diagnosis-2026-11-19.md) 记录 11 月 19 日准备阶段中断时的磁盘诊断和备份证据。
+- [故障 osd.1 数据迁移与停用记录](reports/osd1-data-evacuation-report-2026-11-19.md) 记录 8 池备份与 SHA-256 校验、故障 OSD 的停用以及四 OSD 布局的由来。
 - [项目问题评估与后续验证报告](reports/project-issues-assessment-2026-11-12.md)：九类现存问题的事实证据、原因与影响、能力边界，以及处理顺序和建议验收方法。
 - [阶段 0 正确性与观测基线](correctness-observability-baseline.md)：更新协议、离线检查器和正式验收流程。
 - [阶段耗时与数据移动打点](stage-profiling.md)：compute/OSD 路径、指标边界、统计口径和运行入口。
@@ -44,6 +44,7 @@
 - [早期 PPT 基线复现](archive/ppt-baseline-reproduction-2026-09-18.md)
 - [早期 compute/OSD 对比](archive/compute-vs-osd-comparison-2026-09-22.md)
 - [历史混合路径阶段 1 报告](archive/phase1-mixed-path-report-2026-09-25.md)
+- [旧版优化实施方案](archive/optimization-implementation-plan-2026-11-12.md) 保留历史阶段、参数与验收约定。
 
 新增报告应放入 `reports/` 并在本索引登记；被新结果替代但仍有追溯价值的文档移入
 `archive/`，不要把临时运行说明或本机路径拆成新的独立文档。

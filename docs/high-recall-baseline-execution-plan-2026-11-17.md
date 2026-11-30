@@ -1,10 +1,41 @@
 # 高召回 Compute / OSD baseline 重测执行计划
 
-日期：2026-11-17；恢复说明更新于 2026-11-18。状态：**用户已批准继续首批准备与资格试验；正式 24-case 尚未启动**。
+初版日期为 2026-11-17。**2026-11-30 结项更新，四数据集的 24 个正式 case 全部通过验收。**
 
-最初版本为待审批计划。用户随后明确授权启动试验，并要求确认后台启动后结束跟踪，
-约 12 小时后再查看。当前首先实施本计划中的工具准备、基础图质量筛选和导入提速资格；
-阶段进度以运行目录的 `status.json` 为准。启动脚本不部署 CLS、不重启服务。
+## 0. 结项与正式复现口径
+
+11 月 22 日至 26 日的统一参数批次完成四个数据集的 12 组配对，Deep100M、
+GIST1M 和 SIFT100M 的 18 个 case 通过验收。Text2Image10M 的六个 case 终态
+Recall@10 为 56.18%–56.85%，保留供召回诊断。11 月 27 日至 29 日按新参数
+重新构图并完成 Text2Image10M 的三组配对，六个 case 的终态 Recall@10 为
+96.33%–96.49%，均通过验收。 [正式基线报告](reports/high-recall-baseline-four-dataset-report-2026-11-30.md)
+
+| 正式数据集 | `M` | `efConstruction` | `efUpdate` | `efQuery` | 每 case 更新 / 终态查询 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Deep100M | 16 | 200 | 256 | 256 | 2,000 / 1,000 |
+| GIST1M | 16 | 200 | 256 | 256 | 400 / 400 |
+| Text2Image10M | 32 | 400 | 2,048 | 2,048 | 2,000 / 1,000 |
+| SIFT100M | 16 | 200 | 256 | 256 | 2,000 / 1,000 |
+
+两批均在 Ceph 17.2.8 和四 owner 布局运行，owner 0–3 分别映射
+`osd.0/2/3/4`，meta 池位于 `osd.0`。每轮配对复用同一份冻结图，两条路线独立导入，
+使用相同更新输入和查询清单。正式并发为单 Coordinator、4 个更新 worker，
+`frontier_window=1`，异步执行器和微批关闭。合格的 24 个 case 共执行 38,400 次成功更新
+和 20,400 条终态查询。两路每轮的终态 Recall@10 均达到 90%，同轮最大召回差为
+0.11 个百分点。全量 checker 零错误、零警告，更新失败及 RADOS 重试均为零。
+初始质量取冻结图的本地筛选结果，终态质量取远端查询与有效标签真值。
+[正式参数与配对规则](reports/high-recall-baseline-four-dataset-report-2026-11-30.md#12-参数和负载)
+
+三数据集正式工件和 Text2Image10M 原配置诊断工件位于
+`results/high-recall-formal-auto-resume-20261126T113624.245041Z/`。Text2Image10M 的
+合格重测位于 `results/text2image10m-retune-20261127T044706Z/formal-paired-run/`。
+后续研究与验收按优化实施方案推进，复现入口与工件检查见实验手册。
+[工件索引](reports/high-recall-baseline-four-dataset-report-2026-11-30.md#7-可复核的结果与比较范围) ·
+[优化实施方案](optimization-implementation-plan.md) · [实验手册](experiment-runbook.md)
+
+> 第 1–14 节记录 2026-11-17 的基线设计、审批范围与恢复经过。文中的五 OSD
+> 初始安排、候选参数、准备任务预算与历史运行命令均以对应时间为准。正式配置和
+> 已验收的结果以本节与正式报告为准。
 
 ## 1. 目标、范围与必须先澄清的参数
 
@@ -507,6 +538,8 @@ OSD 排队及调度；payload 读取计时不等于物理盘服务。不要把�
 
 ## 11. 本次审阅要决定的执行边界
 
+以下为开始重测前确定的执行范围，正式完成状态见结项记录。
+
 建议批准的核心是：**允许调 M/ef，frontier=1；先补质量和同步观测，再做有界筛选；
 每数据集两路线均达到 90% 后，进行固定数量三轮同图配对 A/B，并给出瓶颈证据。**
 
@@ -515,6 +548,8 @@ OSD 排队及调度；payload 读取计时不等于物理盘服务。不要把�
 pilot 预算复核是明确的检查点；本计划已获用户批准，首批按下面的范围运行。
 
 ## 12. 本次无人值守首批的实际范围与查看方式
+
+以下为 2026-11-17 首批准备任务的运行记录。
 
 入口：`scripts/run-high-recall-preparation.py --confirm-reset --run-root <新目录>`。
 默认依次处理 GIST1M、Text2Image10M、Deep100M、SIFT100M：
@@ -548,6 +583,8 @@ SSH 不能访问，其他 OSD 的文件 hash 尚未重新核验。脚本如实�
 `stopped` 会包含失败原因和具体步骤日志。原始记录只存本机 `results/`，不提交 Git。
 
 ## 13. 2026-11-18 恢复步骤与保留告警的事件监测
+
+以下状态对应各次停止和恢复的时间点。
 
 首批原目录为 `results/high-recall-preparation-20261117T162632Z/`。该批于
 2026-11-17 19:32:31 UTC 在 Deep100M 串行导入时触发新增 BlueStore 慢操作警告，
@@ -636,10 +673,8 @@ validation 的 1000 条查询 Recall@10=92.98%。这是本地静态质量，仍�
 原生导出文件 SHA-256 均一致，1009 个逻辑对象、3015 个活动副本完整。
 没有销毁 OSD 身份或擦除 SSD，也没有降低副本数。
 
-当前 owner1 和 owner2 均放置在 osd.4；旧五 OSD 布局不再成立，不能运行旧实验
-runner 或将四 OSD 下的数据并入原对照。换盘并恢复布局后重新认证，或另拟四 OSD
-方案。完整授权范围、时间线、校验与工件见
-[迁移与停用记录](reports/osd1-data-evacuation-report-2026-11-19.md)。
+迁移验收时，原有 owner1 和 owner2 均放置在 osd.4。随后采用第 14 节的四 owner
+布局开启新批次。 [迁移与停用记录](reports/osd1-data-evacuation-report-2026-11-19.md)
 
 ## 14. 2026-11-19 四 OSD 恢复批次
 
@@ -703,8 +738,9 @@ python3 scripts/run-high-recall-preparation.py --confirm-reset \
   --device-qualification results/four-osd-qualification-20261119T035644Z/device-qualification.json
 ```
 
-这仍是准备/资格批次，正式 24-case 尚需完成本组的远端/动态质量、同步观测及
-pilot 预算验收。不能将旧五盘的收益百分比或本地静态 Recall 直接作为本组结论。
+上述首批的范围为四 OSD 准备与资格验证。后续正式运行及 Text2Image10M 重测已在
+11 月 29 日结项，验收依据为终态动态召回与全量索引检查。
+[结项与正式复现口径](#0-结项与正式复现口径)
 
 ## 参考依据
 

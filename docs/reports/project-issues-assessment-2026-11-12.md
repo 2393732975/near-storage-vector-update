@@ -223,7 +223,7 @@ roundtrip/queue P95 只改善 3.23%，但三轮 update P99 均值下降 51.60%�
 
 当前实现具备对象内幂等重试，但没有持久化的 Update Intent、完整 Saga 状态机和恢复器。更新依次创建新节点、写入邻接、修补其他节点邻接、完成全局元数据更新，再 CAS 切换 label，最后标记旧节点 stale。这些步骤涉及多个对象，无法作为一个原子操作提交。普通异常处理记录失败并结束该次尝试，没有针对整次更新执行自动补全或回滚。
 
-依据为 [Coordinator 更新流程](../../src/coordinator/update_coordinator.cc) 中的 `RunUpdateParallel`、`InsertOneParallel`（基准提交 `b7395cc` 第 3353、3402、3898 行），以及[正确性基线](../correctness-observability-baseline.md)第 58–69 行。对象内幂等重放已验证，与跨对象崩溃恢复是不同能力；[实施计划阶段 4](../optimization-implementation-plan.md)第 366–389 行明确将后者列为待实现工作。
+依据为 [Coordinator 更新流程](../../src/coordinator/update_coordinator.cc) 中的 `RunUpdateParallel`、`InsertOneParallel`（基准提交 `b7395cc` 第 3353、3402、3898 行），以及[正确性基线](../correctness-observability-baseline.md)第 58–69 行。对象内幂等重放已验证，与跨对象崩溃恢复是不同能力；[当时的阶段 4 方案](../archive/optimization-implementation-plan-2026-11-12.md#7-阶段-4可恢复更新与可扩展元数据)明确将后者列为待实现工作。
 
 ### 解释与具体例子
 
@@ -256,7 +256,7 @@ flowchart LR
 
 raw-RADOS 路径使用进程内静态 mutex 协调多个 worker 的读改写。`RawCasLabel` 先读取 label，在客户端检查预期值，再写回；ID 预留和邻接 patch 也依赖相应锁。它们适用于当前一个 Coordinator 进程中的多线程，不能把锁的保护范围延伸到另一进程。
 
-证据见 [Coordinator](../../src/coordinator/update_coordinator.cc) 的 `raw_meta_mutex`、`raw_object_mutex`、`RawCasLabel`、`RawReserveInsert`（`b7395cc` 第 832、1976、2289 行）。CLS 路径具有对象内原子 CAS，但[实施计划](../optimization-implementation-plan.md)第 368 行仍将多 Coordinator 扩展列为阶段 4 的目标。
+证据见 [Coordinator](../../src/coordinator/update_coordinator.cc) 的 `raw_meta_mutex`、`raw_object_mutex`、`RawCasLabel`、`RawReserveInsert`（`b7395cc` 第 832、1976、2289 行）。CLS 路径具有对象内原子 CAS，但[当时的实施计划](../archive/optimization-implementation-plan-2026-11-12.md#7-阶段-4可恢复更新与可扩展元数据)仍将多 Coordinator 扩展列为阶段 4 的目标。
 
 ### 解释与具体例子
 
@@ -358,7 +358,7 @@ BlueStore 后台活动和磁盘状态重置为完全相同。导入本身也会�
 
 ### 9.1 “三轮不回退”与“均值不回退”没有清楚区分
 
-[实施计划](../optimization-implementation-plan.md)第 556–557 行写
+[当时的阶段 6 方案](../archive/optimization-implementation-plan-2026-11-12.md#9-阶段-6拥塞感知调度)写
 “Deep100M 三轮 P99 不回退”；[阶段 6 runner](../../scripts/run-stage6-inflight-scan.sh)
 第 193–227 行实际执行的是：
 
