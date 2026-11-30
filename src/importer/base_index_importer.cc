@@ -43,6 +43,7 @@ struct Config {
   std::string progress_out;
   std::string index_cache;
   std::string index_cache_mode = "disabled";
+  std::string placement_layout;
   std::string dataset_sha256;
   bool build_only = false;
   bool help = false;
@@ -455,7 +456,7 @@ void FlushPayloadBatch(
   bl->clear();
 }
 
-void WriteMetrics(const Config& cfg, const Metrics& metrics) {
+void WriteMetrics(const Config& cfg, const Metrics& metrics, const ghnsw::PlacementResolver& placement) {
   if (cfg.metrics_out.empty()) {
     return;
   }
@@ -478,6 +479,9 @@ void WriteMetrics(const Config& cfg, const Metrics& metrics) {
   out << "  \"metric\": " << cfg.metric << ",\n";
   out << "  \"owners\": " << cfg.owners << ",\n";
   out << "  \"points_per_object\": " << cfg.points_per_object << ",\n";
+  if (placement.layout()) {
+    out << "  \"placement_layout_identity\": \"" << placement.layout()->identity() << "\",\n";
+  }
   out << "  \"payload_batch_bytes\": " << cfg.payload_batch_bytes << ",\n";
   out << "  \"vectors_imported\": " << metrics.vectors_imported << ",\n";
   out << "  \"load_seconds\": " << metrics.load_seconds << ",\n";
@@ -550,6 +554,8 @@ Config ParseArgs(int argc, const char** argv) {
       cfg.help = true;
     } else if (arg == "--build-only") {
       cfg.build_only = true;
+    } else if (arg == "--placement-layout") {
+      cfg.placement_layout = next("--placement-layout");
     } else if (arg == "--dataset-sha256") {
       cfg.dataset_sha256 = next("--dataset-sha256");
     } else if (arg == "--query-input") {
@@ -666,12 +672,27 @@ int main(int argc, const char** argv) {
       std::cout << "nsvu-base-importer --input FILE --input-format fbin|u8bin --vector-kind f32|u8\n"
           "  --num-vectors N --dim D --metric l2|ip --M M --ef EF_CONSTRUCTION\n"
           "  [--build-only] [--index-cache FILE --index-cache-mode build|load]\n"
+          "  [--placement-layout TSV]\n"
           "  [--threads N --seed N --import-workers N --omap-batch N --omap-batch-bytes N]\n"
           "  [--query-input FILE --ground-truth FILE --query-count N --query-offset N\n"
           "   --query-ef N --recall-k N --local-recall-out FILE]\n";
       return 0;
     }
-    const ghnsw::PlacementResolver placement(cfg.owners, cfg.points_per_object);
+    if (!cfg.placement_layout.empty() && (cfg.build_only || cfg.index_cache_mode != "load")) {
+      throw std::runtime_error("--placement-layout requires an import from a frozen index cache");
+    }
+    const auto layout = cfg.placement_layout.empty() ? nullptr : ghnsw::PlacementLayout::Load(
+        cfg.placement_layout, cfg.owners, cfg.points_per_object, cfg.num_vectors);
+    const ghnsw::PlacementResolver placement(cfg.owners, cfg.points_per_object, 0, layout);
+    auto for_each_data_id = [&](uint32_t owner, const auto& process) {
+      if (layout) {
+        for (const auto& chunk : layout->base_chunks(owner)) {
+          for (uint64_t id : chunk) process(id);
+        }
+      } else {
+        nsvu::ForEachImportId(cfg.num_vectors, cfg.owners, owner, process);
+      }
+    };
     Metrics metrics;
     omp_set_num_threads(std::max(1u, cfg.threads));
 
@@ -768,7 +789,7 @@ int main(int argc, const char** argv) {
     EvaluateLocalRecall(cfg, index);
     if (cfg.build_only) {
       metrics.total_seconds = NowSec() - t0;
-      WriteMetrics(cfg, metrics);
+      WriteMetrics(cfg, metrics, placement);
       WriteProgress(cfg, "build_only_done", cfg.num_vectors, cfg.num_vectors, metrics.total_seconds);
       return 0;
     }
@@ -816,13 +837,32 @@ int main(int argc, const char** argv) {
 
     librados::IoCtx meta_ioctx;
     Ensure(cluster.ioctx_create(cfg.meta_pool.c_str(), meta_ioctx), "open meta pool");
-
     auto owner_pools = OwnerPools(cfg);
     std::vector<librados::IoCtx> owner_ioctxs(owner_pools.size());
     for (size_t i = 0; i < owner_pools.size(); ++i) {
       Ensure(cluster.ioctx_create(owner_pools[i].c_str(), owner_ioctxs[i]), "open pool " + owner_pools[i]);
+    }
+    std::map<std::string, librados::bufferlist> existing_meta;
+    const int meta_state = meta_ioctx.omap_get_vals_by_keys(
+        cfg.meta_oid, {"meta/version", ghnsw::kPlacementLayoutKey}, &existing_meta);
+    if (meta_state != -ENOENT) Ensure(meta_state, "check import destination metadata");
+    if (existing_meta.count(ghnsw::kPlacementLayoutKey) ||
+        (layout && existing_meta.count("meta/version"))) {
+      throw std::runtime_error("changing or reimporting a graph layout requires fresh experiment pools");
+    }
+    if (layout) {
+      // The experiment pool initializer creates an empty owner metadata object.
+      for (auto& ioctx : owner_ioctxs) {
+        for (auto it = ioctx.nobjects_begin(); it != ioctx.nobjects_end(); ++it) {
+          if (it->get_oid() != ghnsw::OwnerMetaOid()) {
+            throw std::runtime_error("a layout import requires fresh owner pools");
+          }
+        }
+      }
+    }
+    for (auto& ioctx : owner_ioctxs) {
       ceph::bufferlist empty;
-      Ensure(owner_ioctxs[i].write_full(ghnsw::OwnerMetaOid(), empty), "reset owner meta object");
+      Ensure(ioctx.write_full(ghnsw::OwnerMetaOid(), empty), "reset owner meta object");
       metrics.object_reset_calls++;
     }
 
@@ -841,10 +881,10 @@ int main(int argc, const char** argv) {
       labels.ResetObject(ghnsw::OwnerMetaOid());
       ceph::bufferlist payload;
       uint64_t current_chunk = UINT64_MAX, chunk_bytes = 0, batch_start = 0;
-      nsvu::ForEachImportId(cfg.num_vectors, cfg.owners, owner, [&](uint64_t i) {
+      for_each_data_id(owner, [&](uint64_t i) {
         if (stopped.load()) throw std::runtime_error("import cancelled");
         const auto location = placement.Resolve(i);
-        if (location.shard_id != owner || placement.ResolveLabelShard(i) != owner) {
+        if (location.shard_id != owner) {
           throw std::runtime_error("import owner partition differs from placement");
         }
         const uint64_t chunk = location.chunk_id;
@@ -872,7 +912,7 @@ int main(int argc, const char** argv) {
         payload.append(raw_vectors[i]);
         chunk_bytes += raw_vectors[i].size();
         refs.Add(ghnsw::VecKey(i), EncodeMsg(ref));
-        labels.Add(ghnsw::LabelKey(i), EncodeU64(i));
+        if (!layout) labels.Add(ghnsw::LabelKey(i), EncodeU64(i));
         if (payload.length() >= cfg.payload_batch_bytes) {
           FlushPayloadBatch(ioctx, ghnsw::OwnerDataOid(current_chunk), batch_start, &payload, stats);
           batch_start = chunk_bytes;
@@ -883,6 +923,12 @@ int main(int argc, const char** argv) {
       if (current_chunk != UINT64_MAX) {
         FlushPayloadBatch(ioctx, ghnsw::OwnerDataOid(current_chunk), batch_start, &payload, stats);
         refs.Flush();
+      }
+      if (layout) {
+        nsvu::ForEachImportId(cfg.num_vectors, cfg.owners, owner, [&](uint64_t label) {
+          if (stopped.load()) throw std::runtime_error("label import cancelled");
+          labels.Add(ghnsw::LabelKey(label), EncodeU64(label));
+        });
       }
       labels.Flush();
       metrics.owner_vector_seconds[owner] = NowSec() - owner_start;
@@ -902,7 +948,7 @@ int main(int argc, const char** argv) {
       const double owner_start = NowSec();
       OmapBatch adjacency(cfg, owner_ioctxs[owner], &owner_stats[owner]);
       uint64_t current_chunk = UINT64_MAX;
-      nsvu::ForEachImportId(cfg.num_vectors, cfg.owners, owner, [&](uint64_t i) {
+      for_each_data_id(owner, [&](uint64_t i) {
         if (stopped.load()) throw std::runtime_error("import cancelled");
         const auto location = placement.Resolve(i);
         if (location.shard_id != owner) throw std::runtime_error("adjacency owner partition differs");
@@ -960,6 +1006,11 @@ int main(int argc, const char** argv) {
     meta_kv.emplace("meta/dim", EncodeU32(meta.dim));
     meta_kv.emplace("meta/vector_kind", EncodeU32(meta.vector_kind));
     meta_kv.emplace("meta/metric", EncodeU32(meta.metric));
+    if (layout) {
+      librados::bufferlist identity;
+      identity.append(layout->identity());
+      meta_kv.emplace(ghnsw::kPlacementLayoutKey, std::move(identity));
+    }
     const double meta_omap_start = NowSec();
     Ensure(meta_ioctx.omap_set(cfg.meta_oid, meta_kv), "omap_set meta");
     metrics.omap_rpc_seconds += NowSec() - meta_omap_start;
@@ -970,7 +1021,7 @@ int main(int argc, const char** argv) {
 
     metrics.vectors_imported = cfg.num_vectors;
     metrics.total_seconds = NowSec() - t0;
-    WriteMetrics(cfg, metrics);
+    WriteMetrics(cfg, metrics, placement);
 
     for (auto& ioctx : owner_ioctxs) {
       ioctx.close();

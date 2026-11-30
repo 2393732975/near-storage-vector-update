@@ -89,6 +89,7 @@ struct Config {
   std::string query_results_out;
   std::string update_trace_out;
   std::string rpc_trace_out;
+  std::shared_ptr<const ghnsw::PlacementLayout> placement_layout;
   uint64_t rpc_trace_sample_every = 64;
   uint64_t rpc_trace_max_rows = 100000;
   bool fail_fast = false;
@@ -930,7 +931,7 @@ std::mutex& raw_object_mutex(int64_t pool_id, const std::string& oid) {
 class CephFacade {
  public:
   explicit CephFacade(const Config& cfg)
-      : cfg_(cfg), placement_(cfg.owners, cfg.points_per_object) {}
+      : cfg_(cfg), placement_(cfg.owners, cfg.points_per_object, 0, cfg.placement_layout) {}
 
   ghnsw::PhysicalLocation Resolve(uint64_t global_id) const {
     return placement_.Resolve(global_id);
@@ -962,13 +963,27 @@ class CephFacade {
     if ((r = cluster_.ioctx_create(cfg_.meta_pool.c_str(), meta_ioctx_)) < 0) {
       throw std::runtime_error("open meta pool failed");
     }
-
     auto pools = owner_pools(cfg_);
     owner_ioctxs_.resize(pools.size());
     for (size_t i = 0; i < pools.size(); ++i) {
       if ((r = cluster_.ioctx_create(pools[i].c_str(), owner_ioctxs_[i])) < 0) {
         throw std::runtime_error("open owner pool failed: " + pools[i]);
       }
+    }
+  }
+
+  void VerifyPlacementLayout() {
+    std::map<std::string, librados::bufferlist> keys;
+    const int result = meta_ioctx_.omap_get_vals_by_keys(
+        cfg_.meta_oid, {ghnsw::kPlacementLayoutKey}, &keys);
+    if (result < 0 && result != -ENOENT) {
+      throw CephOperationError("read placement identity", result);
+    }
+    const auto stored = keys.find(ghnsw::kPlacementLayoutKey);
+    if ((!cfg_.placement_layout && stored != keys.end()) ||
+        (cfg_.placement_layout &&
+         (stored == keys.end() || stored->second.to_str() != cfg_.placement_layout->identity()))) {
+      throw std::runtime_error("placement layout does not match the imported index");
     }
   }
 
@@ -3343,6 +3358,7 @@ class Coordinator {
       if (!rpc_trace_stream_) throw std::runtime_error("cannot open RPC trace output");
     }
     ceph_.Connect();
+    ceph_.VerifyPlacementLayout();
     if (cfg_.mode == "build") {
       ceph_.InitMetaIfNeeded();
     } else {
@@ -4623,6 +4639,9 @@ class Coordinator {
     std::ofstream out(cfg_.metrics_out);
     out << "{\n";
     out << "  \"mode\": \"" << metrics_.mode << "\",\n";
+    if (cfg_.placement_layout) {
+      out << "  \"placement_layout_identity\": \"" << cfg_.placement_layout->identity() << "\",\n";
+    }
     out << "  \"M\": " << cfg_.M << ",\n";
     out << "  \"ef_update_or_query\": " << cfg_.ef << ",\n";
     out << "  \"seed\": " << cfg_.seed << ",\n";
@@ -5371,6 +5390,7 @@ class Coordinator {
 
 Config ParseArgs(int argc, const char** argv) {
   Config cfg;
+  std::string placement_layout_path;
   auto parse_vector_kind = [](const std::string& value) -> uint32_t {
     if (value == "u8") return ghnsw::kVectorKindU8;
     if (value == "f32") return ghnsw::kVectorKindF32;
@@ -5421,6 +5441,8 @@ Config ParseArgs(int argc, const char** argv) {
       cfg.owners = static_cast<uint32_t>(std::stoul(next("--owners")));
     } else if (arg == "--points-per-object") {
       cfg.points_per_object = std::stoull(next("--points-per-object"));
+    } else if (arg == "--placement-layout") {
+      placement_layout_path = next("--placement-layout");
     } else if (arg == "--dim") {
       cfg.dim = static_cast<uint32_t>(std::stoul(next("--dim")));
     } else if (arg == "--M") {
@@ -5590,6 +5612,13 @@ Config ParseArgs(int argc, const char** argv) {
     throw std::runtime_error(
         "--distance-target-max-inflight requires --distance-microbatch");
   }
+  if (!placement_layout_path.empty()) {
+    if (cfg.mode == "build") {
+      throw std::runtime_error("--placement-layout requires a frozen-graph import before update/query");
+    }
+    cfg.placement_layout = ghnsw::PlacementLayout::Load(
+        placement_layout_path, cfg.owners, cfg.points_per_object);
+  }
   return cfg;
 }
 
@@ -5601,6 +5630,7 @@ int main(int argc, const char** argv) {
       if (std::string(argv[i]) == "--help" || std::string(argv[i]) == "-h") {
         std::cout << "nsvu-update-coordinator --mode build|update|query --input PATH "
             "--num-vectors N --dim D --M M --ef EF --distance-mode compute|osd\n"
+            "[--placement-layout TSV]\n"
             "query: --input QUERY_FILE --query-results-out JSONL --recall-k K\n"
             "update: --update-input PATH --num-updates N [--update-trace-out JSONL] "
             "[--rpc-trace-out JSONL --rpc-trace-sample-every 64 --rpc-trace-max-rows 100000] "

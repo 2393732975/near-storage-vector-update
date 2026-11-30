@@ -30,6 +30,9 @@ $(BUILD_DIR)/nsvu-base-importer: src/importer/base_index_importer.cc include/nsv
 $(BUILD_DIR)/nsvu-index-checker: src/tools/index_checker.cc include/nsvu/protocol.hpp include/nsvu/placement.hpp | $(BUILD_DIR)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(LDFLAGS) -o $@ $< $(LDLIBS)
 
+$(BUILD_DIR)/metis-hnsw-input: src/tools/metis_hnsw_input.cc | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -o $@ $<
+
 $(BUILD_DIR)/nsvu-cls-replay-probe: src/tools/cls_replay_probe.cc include/nsvu/protocol.hpp | $(BUILD_DIR)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(LDFLAGS) -o $@ $< $(LDLIBS)
 

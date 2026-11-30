@@ -15,7 +15,7 @@
 
 四数据集高召回基线已完成 12 对、24 个合格 case。OSD/CLS 相对同期 Compute 的平均更新延迟降低 22.59%–29.36%。OSD 的距离访问仍占更新耗时的 90.22%–92.52%，主要成本为细粒度对象调用和对象内取数。单 Coordinator、四 worker 下，全局元数据约为 2.25–2.37 ms/次更新。 [四数据集高召回基线报告](docs/reports/high-recall-baseline-four-dataset-report-2026-11-30.md)
 
-历史 5A 已实现异步对象读取和同对象只读微批。下一轮在高召回配置下分别测量异步重叠与微批收益，并用固定轨迹评估图结构感知布局能否减少每步对象扇出。 [现行实施方案](docs/optimization-implementation-plan.md)
+目前优先验证 METIS 对象布局。GIST1M 三份冻结图的回放显示，对象容量相同的条件下，逻辑距离批次减少约 60%。下一轮用 Ceph 配对实验验证实际调用数、延迟和终态召回，随后在高召回配置下测量异步重叠与微批收益。 [METIS 离线评估](docs/reports/metis-gist1m-layout-evaluation-2026-11-30.md) · [现行实施方案](docs/optimization-implementation-plan.md)
 
 ## 目录结构
 

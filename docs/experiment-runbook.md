@@ -27,14 +27,42 @@ worker，固定 `frontier_window=1`，关闭自适应 frontier、跨更新微批
 90%，同轮绝对差不超过 0.5 个百分点。统一参数批次里 Text2Image10M 的旧配置 case
 用于诊断，正式 Text2Image10M 对照取重测目录。
 
-下一轮在高召回配置下做同期 OSD-only 消融。同步 OSD/CLS 为当期控制，比较只并行
-执行独立对象读，以及异步执行加同对象微批，冻结同轮图、更新和查询输入。执行器
-单独开关及三组高召回 runner 待实现。同对象聚合以 `(owner, chunk)` 为边界。核对
-终态 Recall 和全量 checker，并单列每次更新的物理距离 RPC、每 RPC 子请求数、
-队列等待、P99 和吞吐。实验矩阵和次序见[优化实施方案](optimization-implementation-plan.md)。
+下一轮优先在高召回配置下做同期 OSD-only 布局对照。两组都采用同步 OSD/CLS，
+冻结同轮图、更新和查询输入，比较取模和 METIS 对象布局。取得布局结果后再拆分
+异步执行与同对象微批的收益。 [优化实施方案](optimization-implementation-plan.md)
 
 下文 PPT runner 与阶段 0/1/5A/6 命令用于追溯历史实验。当前高召回对照以本节
 两批冻结工件为准。采用四 OSD 布局前，按运行清单核对实际 OSD、PG 健康和映射。
+
+### METIS 对象布局
+
+离线工具读取 hnswlib 的 64 位小端冻结缓存。以下示例用 GIST1M 的 400 个更新向量
+在初始图上做只读回放。准备支持 NumPy 的 Python 和 `gpmetis`，并按正式 `graphs.json`
+核对各轮冻结图的 SHA-256。`--output` 接受新的目录，保存原始 METIS 输出、映射及其哈希。
+
+```bash
+make build/metis-hnsw-input
+base_run=results/high-recall-preparation-20261117T162632Z
+cache="$base_run/graphs/gist1m/m16-efc200/base.hnsw"
+update="$base_run/splits/gist1m/update.fbin"
+layout_run=$(mktemp -d results/metis-gist1m.XXXXXX)
+build/metis-hnsw-input --index-cache "$cache" --edges "$layout_run/edges.tsv" \
+  --queries "$update" --query-count 400 --ef 256 --metric l2 \
+  --traces "$layout_run/frozen-search.tsv"
+python3 scripts/partition-metis-layout.py --vertices 1000000 --owners 4 \
+  --points-per-object 16000 --edges "$layout_run/edges.tsv" \
+  --output "$layout_run/partition"
+python3 scripts/evaluate-metis-layout.py --vertices 1000000 --owners 4 \
+  --points-per-object 16000 --edges "$layout_run/edges.tsv" \
+  --traces "$layout_run/frozen-search.tsv" --layout "$layout_run/partition/layout.tsv" \
+  --output "$layout_run/evaluation.json"
+```
+
+线上 A/B 使用各自新建的实验池与相同冻结图。METIS 组给导入器、Coordinator 的 `update`
+和 `query`、checker 都传 `--placement-layout "$layout_run/partition/layout.tsv"`，
+参数 `--owners 4 --points-per-object 16000` 一致，对照组使用默认取模。导入命令使用
+`--index-cache-mode load`。核对导入、查询、更新和 checker 记录的 `placement_layout_identity`，
+验收继续使用终态有效标签 GT。线上实验池初始化遵守仓库的实验授权。 [GIST1M 离线结果](reports/metis-gist1m-layout-evaluation-2026-11-30.md)
 
 ## 1. 实验与入口对应关系
 

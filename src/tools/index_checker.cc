@@ -29,6 +29,7 @@ struct Config {
   std::string meta_pool = "nsvu_meta";
   std::string owner_pool_prefix = "nsvu_owner_";
   std::string meta_oid = "hnsw.global.meta";
+  std::string placement_layout;
   std::string output;
   std::string reference_input;
   std::string reference_input_format;
@@ -53,6 +54,7 @@ struct Report {
   uint64_t stale_nodes = 0;
   uint64_t edges_checked = 0;
   uint64_t cross_owner_edges = 0;
+  uint64_t cross_object_edges = 0;
   uint64_t label_mappings = 0;
   uint64_t errors = 0;
   uint64_t warnings = 0;
@@ -218,13 +220,24 @@ std::string JsonEscape(const std::string& value) {
   return escaped;
 }
 
-GlobalMeta ReadGlobalMeta(librados::IoCtx& ioctx, const Config& cfg) {
+GlobalMeta ReadGlobalMeta(
+    librados::IoCtx& ioctx, const Config& cfg, const ghnsw::PlacementResolver& placement) {
   const std::set<std::string> keys = {
       "meta/enterpoint", "meta/max_level", "meta/cur_element_count",
       "meta/next_global_id", "meta/version", "meta/M", "meta/ef", "meta/dim",
-      "meta/vector_kind", "meta/metric"};
+      "meta/vector_kind", "meta/metric", ghnsw::kPlacementLayoutKey};
   std::map<std::string, ceph::bufferlist> values;
   Ensure(ioctx.omap_get_vals_by_keys(cfg.meta_oid, keys, &values), "read global meta");
+
+  const auto stored_layout = values.find(ghnsw::kPlacementLayoutKey);
+  if (placement.layout()) {
+    if (stored_layout == values.end() ||
+        stored_layout->second.to_str() != placement.layout()->identity()) {
+      throw std::runtime_error("--placement-layout does not match the imported index");
+    }
+  } else if (stored_layout != values.end()) {
+    throw std::runtime_error("imported index requires --placement-layout");
+  }
 
   auto require_u64 = [&](const std::string& key, uint64_t* value) {
     auto it = values.find(key);
@@ -415,8 +428,12 @@ void VerifyBatch(
           AddError(report, cfg, "out-of-range edge " + std::to_string(id) + " -> " +
               std::to_string(neighbor));
         }
-        if (placement.Resolve(neighbor).shard_id != owner) {
+        const auto target = placement.Resolve(neighbor);
+        if (target.shard_id != owner) {
           report->cross_owner_edges++;
+        }
+        if (target.shard_id != owner || target.chunk_id != chunk) {
+          report->cross_object_edges++;
         }
       }
     }
@@ -557,6 +574,8 @@ Config ParseArgs(int argc, const char** argv) {
       cfg.owners = static_cast<uint32_t>(std::stoul(next("--owners")));
     } else if (arg == "--points-per-object") {
       cfg.points_per_object = std::stoull(next("--points-per-object"));
+    } else if (arg == "--placement-layout") {
+      cfg.placement_layout = next("--placement-layout");
     } else if (arg == "--batch-size") {
       cfg.batch_size = static_cast<uint32_t>(std::stoul(next("--batch-size")));
     } else if (arg == "--max-reported-errors") {
@@ -612,7 +631,11 @@ void WriteStringArray(
   out << "]" << (trailing_comma ? "," : "") << "\n";
 }
 
-void WriteReport(const Config& cfg, const GlobalMeta& meta, const Report& report) {
+void WriteReport(
+    const Config& cfg,
+    const GlobalMeta& meta,
+    const ghnsw::PlacementResolver& placement,
+    const Report& report) {
   std::ofstream file;
   std::ostream* output = &std::cout;
   if (!cfg.output.empty()) {
@@ -625,6 +648,10 @@ void WriteReport(const Config& cfg, const GlobalMeta& meta, const Report& report
   std::ostream& out = *output;
   out << "{\n";
   out << "  \"status\": \"" << (report.errors == 0 ? "pass" : "fail") << "\",\n";
+  if (placement.layout()) {
+    out << "  \"placement_layout_identity\": \""
+        << JsonEscape(placement.layout()->identity()) << "\",\n";
+  }
   out << "  \"global_meta\": {\n";
   out << "    \"enterpoint\": " << meta.enterpoint << ",\n";
   out << "    \"max_level\": " << meta.max_level << ",\n";
@@ -643,10 +670,17 @@ void WriteReport(const Config& cfg, const GlobalMeta& meta, const Report& report
   out << "  \"stale_nodes\": " << report.stale_nodes << ",\n";
   out << "  \"edges_checked\": " << report.edges_checked << ",\n";
   out << "  \"cross_owner_edges\": " << report.cross_owner_edges << ",\n";
+  out << "  \"cross_object_edges\": " << report.cross_object_edges << ",\n";
   out << "  \"label_mappings\": " << report.label_mappings << ",\n";
   out << "  \"cross_owner_edge_ratio\": "
       << (report.edges_checked > 0
               ? static_cast<double>(report.cross_owner_edges) /
+                    static_cast<double>(report.edges_checked)
+              : 0.0)
+      << ",\n";
+  out << "  \"cross_object_edge_ratio\": "
+      << (report.edges_checked > 0
+              ? static_cast<double>(report.cross_object_edges) /
                     static_cast<double>(report.edges_checked)
               : 0.0)
       << ",\n";
@@ -686,6 +720,11 @@ void WriteReport(const Config& cfg, const GlobalMeta& meta, const Report& report
 }
 
 int Run(const Config& cfg) {
+  const auto layout = cfg.placement_layout.empty()
+      ? nullptr
+      : ghnsw::PlacementLayout::Load(cfg.placement_layout, cfg.owners, cfg.points_per_object);
+  const ghnsw::PlacementResolver placement(cfg.owners, cfg.points_per_object, 0, layout);
+
   librados::Rados cluster;
   Ensure(cluster.init2("client.admin", "client", 0), "rados init");
   Ensure(cluster.conf_read_file("/etc/ceph/ceph.conf"), "read ceph.conf");
@@ -705,20 +744,18 @@ int Run(const Config& cfg) {
         "open owner pool");
   }
 
-  const GlobalMeta meta = ReadGlobalMeta(meta_ioctx, cfg);
-  const ghnsw::PlacementResolver placement(cfg.owners, cfg.points_per_object);
+  const GlobalMeta meta = ReadGlobalMeta(meta_ioctx, cfg, placement);
+  const uint64_t base_count = layout ? layout->base_count() : 0;
+  if (base_count > meta.next_global_id) {
+    throw std::runtime_error("placement base count exceeds the index ID range");
+  }
+
   Report report;
   report.nodes_expected = meta.next_global_id;
   std::vector<uint8_t> node_states(meta.next_global_id, 0);
   std::vector<SemanticSample> semantic_samples;
   for (uint32_t owner = 0; owner < cfg.owners; ++owner) {
-    const uint64_t local_count =
-        meta.next_global_id > owner
-            ? (meta.next_global_id - 1 - owner) / cfg.owners + 1
-            : 0;
-    const uint64_t chunks =
-        (local_count + cfg.points_per_object - 1) / cfg.points_per_object;
-    for (uint64_t chunk = 0; chunk < chunks; ++chunk) {
+    auto verify_object = [&](uint64_t chunk, uint64_t count, auto id_at) {
       const std::string oid = ghnsw::OwnerDataOid(chunk);
       uint64_t object_size = 0;
       time_t modified = 0;
@@ -726,16 +763,15 @@ int Run(const Config& cfg) {
       if (stat_result < 0) {
         AddError(&report, cfg, "missing data object " +
             std::to_string(owner) + ":" + std::to_string(chunk));
-        continue;
+        return;
       }
-      const uint64_t local_begin = chunk * cfg.points_per_object;
-      const uint64_t local_end = std::min(local_count, local_begin + cfg.points_per_object);
-      for (uint64_t cursor = local_begin; cursor < local_end; cursor += cfg.batch_size) {
-        const uint64_t end = std::min(local_end, cursor + cfg.batch_size);
-        std::vector<uint64_t> ids;
-        ids.reserve(static_cast<size_t>(end - cursor));
-        for (uint64_t local = cursor; local < end; ++local) {
-          ids.push_back(local * cfg.owners + owner);
+      std::vector<uint64_t> ids;
+      ids.reserve(std::min<uint64_t>(count, cfg.batch_size));
+      for (uint64_t cursor = 0; cursor < count;) {
+        const uint64_t end = cursor + std::min<uint64_t>(count - cursor, cfg.batch_size);
+        ids.clear();
+        for (; cursor < end; ++cursor) {
+          ids.push_back(id_at(cursor));
         }
         VerifyBatch(
             cfg,
@@ -755,6 +791,32 @@ int Run(const Config& cfg) {
                     << " nodes" << std::endl;
         }
       }
+    };
+
+    uint64_t first_append_chunk = 0;
+    if (layout) {
+      const auto& base_chunks = layout->base_chunks(owner);
+      for (size_t chunk = 0; chunk < base_chunks.size(); ++chunk) {
+        const auto& ids = base_chunks[chunk];
+        verify_object(chunk, ids.size(), [&](uint64_t i) { return ids[i]; });
+      }
+      first_append_chunk = base_chunks.size();
+    }
+
+    // IDs after the layout's base range keep the modulo owner order. The
+    // first reserved ID can start midway through an owner cycle.
+    const uint64_t first_append_index =
+        (static_cast<uint64_t>(owner) + cfg.owners - base_count % cfg.owners) % cfg.owners;
+    const uint64_t append_count = meta.next_global_id - base_count;
+    if (first_append_index >= append_count) continue;
+    const uint64_t local_count = 1 + (append_count - 1 - first_append_index) / cfg.owners;
+    uint64_t chunk = first_append_chunk;
+    for (uint64_t begin = 0; begin < local_count; ++chunk) {
+      const uint64_t count = std::min(local_count - begin, cfg.points_per_object);
+      verify_object(chunk, count, [&](uint64_t i) {
+        return base_count + first_append_index + (begin + i) * cfg.owners;
+      });
+      begin += count;
     }
   }
 
@@ -771,7 +833,7 @@ int Run(const Config& cfg) {
   } else if (report.entrypoint_found && !report.entrypoint_active) {
     AddError(&report, cfg, "global entrypoint is stale");
   }
-  WriteReport(cfg, meta, report);
+  WriteReport(cfg, meta, placement, report);
 
   for (auto& ioctx : owner_ioctxs) {
     ioctx.close();
