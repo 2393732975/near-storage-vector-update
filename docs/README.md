@@ -5,6 +5,7 @@
 
 ## 当前文档
 
+- [四数据集高召回向量更新基线实验报告](reports/high-recall-baseline-four-dataset-report-2026-11-30.md) 汇总四个数据集的 24 个合格 case，记录 Text2Image10M 调参、逐轮 Compute 与 OSD/CLS 结果、距离和元数据瓶颈、尾延迟与实验周转。
 - [源码阅读指南](source-reading-guide.md)：从 ID 与对象布局、基础图导入、在线更新调用链到 CLS、只读执行器、检查器和实验门禁，附源码定位、流程图、阅读顺序与验证练习。
 - [三数据集高召回基线三轮结果与瓶颈分析](reports/high-recall-baseline-three-dataset-bottlenecks-2026-11-27.md)：汇总 Deep100M、GIST1M、SIFT100M 的 18 个合格 case，分析距离与元数据、逐轮 P99、尾部工作量、导入和质量验收周转，并保留质量与因果解释的边界。
 - [Deep100M 高召回基线阶段性瓶颈分析](reports/high-recall-deep100m-bottleneck-analysis-2026-11-24.md)：截至 11-24 的两轮历史快照。完整三轮及 GIST/SIFT 结果见上述三数据集报告。
