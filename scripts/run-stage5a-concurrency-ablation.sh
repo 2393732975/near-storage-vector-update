@@ -67,6 +67,7 @@ run_case() {
       UPDATE_PARALLELISM="$parallelism" \
       FRONTIER_WINDOW=1 \
       FRONTIER_ADAPTIVE=false \
+      DISTANCE_OBJECT_BATCH=true \
       DISTANCE_MICROBATCH="$microbatch" \
       DISTANCE_MICROBATCH_WAIT_US="$wait_us" \
       DISTANCE_MICROBATCH_MAX_BYTES=262144 \

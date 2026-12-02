@@ -62,7 +62,9 @@ python3 scripts/evaluate-metis-layout.py --vertices 1000000 --owners 4 \
 和 `query`、checker 都传 `--placement-layout "$layout_run/partition/layout.tsv"`，
 参数 `--owners 4 --points-per-object 16000` 一致，对照组使用默认取模。导入命令使用
 `--index-cache-mode load`。核对导入、查询、更新和 checker 记录的 `placement_layout_identity`，
-验收继续使用终态有效标签 GT。线上实验池初始化遵守仓库的实验授权。 [GIST1M 离线结果](reports/metis-gist1m-layout-evaluation-2026-11-30.md)
+验收继续使用终态有效标签 GT。 GIST1M 的布局对照在两组均关闭距离聚合时运行，
+更新和查询的 `distance_object_batch` 应均为 `false`，每个距离批次只有一个候选。
+`--distance-object-batch` 单独启用第一层，`--distance-microbatch` 同时启用两层。线上实验池初始化遵守仓库的实验授权。 [GIST1M 离线结果](reports/metis-gist1m-layout-evaluation-2026-11-30.md)
 
 ## 1. 实验与入口对应关系
 

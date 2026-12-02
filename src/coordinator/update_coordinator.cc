@@ -115,6 +115,7 @@ struct Config {
   double frontier_slack_fraction = 0.25;
   double frontier_candidate_budget = 0.20;
   double frontier_min_batch_savings_ratio = 0.25;
+  bool distance_object_batch = false;
   bool distance_microbatch = false;
   uint32_t distance_microbatch_wait_us = 100;
   uint64_t distance_microbatch_max_bytes = 256 * 1024;
@@ -1285,9 +1286,8 @@ class CephFacade {
   std::unordered_map<uint64_t, float> Distances(
       const std::string& query_vec, const std::vector<uint64_t>& ids, Metrics* metrics) {
     std::unordered_map<uint64_t, float> result;
-    auto groups = GroupIds(ids);
     if (cfg_.distance_mode == "compute") {
-      for (const auto& [owner_chunk, owner_ids] : groups) {
+      for (const auto& [owner_chunk, owner_ids] : GroupIds(ids)) {
         if (metrics) {
           metrics->remote_distance_calls++;
           metrics->remote_candidates_scored += owner_ids.size();
@@ -1317,7 +1317,7 @@ class CephFacade {
       }
       return result;
     }
-    for (const auto& [owner_chunk, owner_ids] : groups) {
+    const auto score = [&](const auto& owner_chunk, const std::vector<uint64_t>& owner_ids) {
       DistanceBatchRequest req;
       req.query_vector = query_vec;
       req.dim = cfg_.dim;
@@ -1367,6 +1367,18 @@ class CephFacade {
       metrics->distance_compute_seconds += reply.compute_seconds;
       for (const auto& kv : reply.distances) {
         result.emplace(kv.first, kv.second);
+      }
+    };
+    if (cfg_.distance_object_batch) {
+      for (const auto& [target, target_ids] : GroupIds(ids)) {
+        score(target, target_ids);
+      }
+    } else {
+      std::vector<uint64_t> single_candidate(1);
+      for (uint64_t id : ids) {
+        const auto location = placement_.Resolve(id);
+        single_candidate.front() = id;
+        score(std::make_pair(location.shard_id, location.chunk_id), single_candidate);
       }
     }
     return result;
@@ -4674,6 +4686,8 @@ class Coordinator {
         << (cfg_.distance_split_probe ? "true" : "false") << ",\n";
     out << "  \"distance_probe_interval_seconds\": "
         << cfg_.distance_probe_interval_seconds << ",\n";
+    out << "  \"distance_object_batch\": "
+        << (cfg_.distance_object_batch ? "true" : "false") << ",\n";
     out << "  \"distance_microbatch\": "
         << (cfg_.distance_microbatch ? "true" : "false") << ",\n";
     out << "  \"distance_microbatch_wait_us\": "
@@ -5343,6 +5357,8 @@ class Coordinator {
         << (cfg_.distance_split_probe ? "true" : "false") << ",\n";
     out << "  \"distance_probe_interval_seconds\": "
         << cfg_.distance_probe_interval_seconds << ",\n";
+    out << "  \"distance_object_batch\": "
+        << (cfg_.distance_object_batch ? "true" : "false") << ",\n";
     out << "  \"distance_microbatch\": "
         << (cfg_.distance_microbatch ? "true" : "false") << ",\n";
     out << "  \"distance_microbatch_wait_us\": "
@@ -5523,6 +5539,8 @@ Config ParseArgs(int argc, const char** argv) {
         throw std::runtime_error(
             "--frontier-min-batch-savings-ratio must be in [0, 1]");
       }
+    } else if (arg == "--distance-object-batch") {
+      cfg.distance_object_batch = true;
     } else if (arg == "--distance-microbatch") {
       cfg.distance_microbatch = true;
     } else if (arg == "--distance-microbatch-wait-us") {
@@ -5608,6 +5626,10 @@ Config ParseArgs(int argc, const char** argv) {
   if (cfg.distance_microbatch && cfg.mode != "update") {
     throw std::runtime_error("--distance-microbatch requires --mode update");
   }
+  if (cfg.distance_object_batch && cfg.distance_mode != "osd") {
+    throw std::runtime_error("--distance-object-batch requires --distance-mode osd");
+  }
+  cfg.distance_object_batch = cfg.distance_object_batch || cfg.distance_microbatch;
   if (cfg.distance_target_max_inflight > 0 && !cfg.distance_microbatch) {
     throw std::runtime_error(
         "--distance-target-max-inflight requires --distance-microbatch");
@@ -5630,7 +5652,8 @@ int main(int argc, const char** argv) {
       if (std::string(argv[i]) == "--help" || std::string(argv[i]) == "-h") {
         std::cout << "nsvu-update-coordinator --mode build|update|query --input PATH "
             "--num-vectors N --dim D --M M --ef EF --distance-mode compute|osd\n"
-            "[--placement-layout TSV]\n"
+            "[--placement-layout TSV] [--distance-object-batch]\n"
+            "update OSD: --distance-microbatch enables object batching and asynchronous microbatching\n"
             "query: --input QUERY_FILE --query-results-out JSONL --recall-k K\n"
             "update: --update-input PATH --num-updates N [--update-trace-out JSONL] "
             "[--rpc-trace-out JSONL --rpc-trace-sample-every 64 --rpc-trace-max-rows 100000] "

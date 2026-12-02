@@ -22,6 +22,7 @@ frontier_adaptive=${FRONTIER_ADAPTIVE:-false}
 frontier_slack_fraction=${FRONTIER_SLACK_FRACTION:-0.25}
 frontier_candidate_budget=${FRONTIER_CANDIDATE_BUDGET:-0.20}
 frontier_min_batch_savings_ratio=${FRONTIER_MIN_BATCH_SAVINGS_RATIO:-0.25}
+distance_object_batch=${DISTANCE_OBJECT_BATCH:-false}
 distance_microbatch=${DISTANCE_MICROBATCH:-false}
 distance_microbatch_wait_us=${DISTANCE_MICROBATCH_WAIT_US:-100}
 distance_microbatch_max_bytes=${DISTANCE_MICROBATCH_MAX_BYTES:-262144}
@@ -83,6 +84,10 @@ if [[ "$frontier_adaptive" == true && "$frontier_window" -lt 2 ]]; then
   echo "FRONTIER_ADAPTIVE=true requires FRONTIER_WINDOW >= 2." >&2
   exit 2
 fi
+[[ "$distance_object_batch" == true || "$distance_object_batch" == false ]] || {
+  echo "DISTANCE_OBJECT_BATCH must be true or false" >&2
+  exit 1
+}
 [[ "$distance_microbatch" == true || "$distance_microbatch" == false ]] || {
   echo "DISTANCE_MICROBATCH must be true or false." >&2
   exit 2
@@ -400,6 +405,7 @@ exec > >(tee -a "$run_root/suite.log") 2>&1
   echo "frontier_slack_fraction=$frontier_slack_fraction"
   echo "frontier_candidate_budget=$frontier_candidate_budget"
   echo "frontier_min_batch_savings_ratio=$frontier_min_batch_savings_ratio"
+  echo "distance_object_batch=$distance_object_batch"
   echo "distance_microbatch=$distance_microbatch"
   echo "distance_microbatch_wait_us=$distance_microbatch_wait_us"
   echo "distance_microbatch_max_bytes=$distance_microbatch_max_bytes"
@@ -432,6 +438,10 @@ for repetition in $(seq 1 "$repetitions"); do
   for dataset in "${datasets[@]}"; do
     load_dataset_config "$dataset"
     for mode in "${modes[@]}"; do
+      distance_object_args=()
+      if [[ "$mode" == osd && "$distance_object_batch" == true ]]; then
+        distance_object_args=(--distance-object-batch)
+      fi
       output="$run_root/rep-$repetition/$mode/$dataset"
       mkdir -p "$output"
       echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] reset/import rep=$repetition mode=$mode dataset=$dataset"
@@ -455,7 +465,7 @@ for repetition in $(seq 1 "$repetitions"); do
         --points-per-object "$ppo" --distance-mode "$mode" --distance-split-probe \
         --distance-probe-interval-ms 1000 --time-limit-seconds "$window_seconds" \
         --update-parallelism "$parallelism" "${frontier_args[@]}" \
-        "${distance_microbatch_args[@]}" \
+        "${distance_object_args[@]}" "${distance_microbatch_args[@]}" \
         --osd-op-timeout-seconds "$osd_op_timeout_seconds" \
         --osd-op-retry-limit "$osd_op_retry_limit" \
         --metrics-out "$output/update.json" --progress-out "$output/update.progress.json"
