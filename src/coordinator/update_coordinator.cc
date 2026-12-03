@@ -116,6 +116,7 @@ struct Config {
   double frontier_candidate_budget = 0.20;
   double frontier_min_batch_savings_ratio = 0.25;
   bool distance_object_batch = false;
+  bool distance_async_only = false;
   bool distance_microbatch = false;
   uint32_t distance_microbatch_wait_us = 100;
   uint64_t distance_microbatch_max_bytes = 256 * 1024;
@@ -1317,71 +1318,76 @@ class CephFacade {
       }
       return result;
     }
-    const auto score = [&](const auto& owner_chunk, const std::vector<uint64_t>& owner_ids) {
-      DistanceBatchRequest req;
-      req.query_vector = query_vec;
-      req.dim = cfg_.dim;
-      req.vector_kind = cfg_.vector_kind;
-      req.metric = cfg_.metric;
-      req.global_ids = owner_ids;
-      ceph::bufferlist in = encode_cls_request(
-          Opcode::kDistanceToLocalBatch,
-          req,
-          0,
-          0,
-          placement_.placement_epoch()), out;
-      metrics->remote_distance_calls++;
-      metrics->remote_candidates_scored += owner_ids.size();
-      metrics->distance_batches++;
-      metrics->logical_distance_query_bytes += query_vec.size();
-      metrics->max_candidates_per_distance_batch = std::max<uint64_t>(
-          metrics->max_candidates_per_distance_batch, owner_ids.size());
-      RecordDistanceBatch(
-          metrics, owner_chunk.first, owner_chunk.second, owner_ids.size());
-      if (cfg_.distance_split_probe && metrics &&
-          ShouldSampleNoop(owner_chunk.first, owner_chunk.second)) {
-        const TimedNoopSample noop_sample =
-            TimedNoop(owner_chunk.first, owner_chunk.second, metrics);
-        metrics->remote_noop_calls++;
-        metrics->distance_noop_roundtrip_seconds += noop_sample.roundtrip_seconds;
-        metrics->distance_noop_cls_total_seconds += noop_sample.cls_total_seconds;
-        metrics->distance_network_roundtrip_est_seconds +=
-            noop_sample.baseline_non_cls_seconds;
-        metrics->distance_osd_queue_est_seconds += noop_sample.queue_est_seconds;
-      }
-      const double t0 = now_sec();
-      int r = Exec(
-          owner_ioctxs_[owner_chunk.first], ghnsw::OwnerDataOid(owner_chunk.second),
-          "distance_to_local_batch", in, &out, metrics);
-      RecordDataTarget(metrics, owner_chunk.first, owner_chunk.second);
-      metrics->remote_distance_seconds += now_sec() - t0;
-      if (r < 0) {
-        throw CephOperationError("distance_to_local_batch", r);
-      }
-      DistanceBatchReply reply;
-      decode_cls_reply_or_die(
-          out, Opcode::kDistanceToLocalBatch, &reply, "DistanceBatchReply");
-      metrics->distance_cls_total_seconds += reply.cls_total_seconds;
-      metrics->distance_vector_ref_seconds += reply.vector_ref_seconds;
-      metrics->distance_payload_read_seconds += reply.payload_read_seconds;
-      metrics->distance_compute_seconds += reply.compute_seconds;
-      for (const auto& kv : reply.distances) {
-        result.emplace(kv.first, kv.second);
-      }
-    };
     if (cfg_.distance_object_batch) {
       for (const auto& [target, target_ids] : GroupIds(ids)) {
-        score(target, target_ids);
+        ScoreObject(target.first, target.second, query_vec, target_ids, metrics, &result);
       }
     } else {
       std::vector<uint64_t> single_candidate(1);
       for (uint64_t id : ids) {
         const auto location = placement_.Resolve(id);
         single_candidate.front() = id;
-        score(std::make_pair(location.shard_id, location.chunk_id), single_candidate);
+        ScoreObject(location.shard_id, location.chunk_id, query_vec, single_candidate,
+                    metrics, &result);
       }
     }
     return result;
+  }
+
+  void ScoreObject(
+      uint32_t owner, uint64_t chunk, const std::string& query_vec,
+      const std::vector<uint64_t>& owner_ids, Metrics* metrics,
+      std::unordered_map<uint64_t, float>* result) {
+    DistanceBatchRequest req;
+    req.query_vector = query_vec;
+    req.dim = cfg_.dim;
+    req.vector_kind = cfg_.vector_kind;
+    req.metric = cfg_.metric;
+    req.global_ids = owner_ids;
+    ceph::bufferlist in = encode_cls_request(
+        Opcode::kDistanceToLocalBatch,
+        req,
+        0,
+        0,
+        placement_.placement_epoch()), out;
+    metrics->remote_distance_calls++;
+    metrics->remote_candidates_scored += owner_ids.size();
+    metrics->distance_batches++;
+    metrics->logical_distance_query_bytes += query_vec.size();
+    metrics->max_candidates_per_distance_batch = std::max<uint64_t>(
+        metrics->max_candidates_per_distance_batch, owner_ids.size());
+    RecordDistanceBatch(
+        metrics, owner, chunk, owner_ids.size());
+    if (cfg_.distance_split_probe && metrics &&
+        ShouldSampleNoop(owner, chunk)) {
+      const TimedNoopSample noop_sample =
+          TimedNoop(owner, chunk, metrics);
+      metrics->remote_noop_calls++;
+      metrics->distance_noop_roundtrip_seconds += noop_sample.roundtrip_seconds;
+      metrics->distance_noop_cls_total_seconds += noop_sample.cls_total_seconds;
+      metrics->distance_network_roundtrip_est_seconds +=
+          noop_sample.baseline_non_cls_seconds;
+      metrics->distance_osd_queue_est_seconds += noop_sample.queue_est_seconds;
+    }
+    const double t0 = now_sec();
+    int r = Exec(
+        owner_ioctxs_[owner], ghnsw::OwnerDataOid(chunk),
+        "distance_to_local_batch", in, &out, metrics);
+    RecordDataTarget(metrics, owner, chunk);
+    metrics->remote_distance_seconds += now_sec() - t0;
+    if (r < 0) {
+      throw CephOperationError("distance_to_local_batch", r);
+    }
+    DistanceBatchReply reply;
+    decode_cls_reply_or_die(
+        out, Opcode::kDistanceToLocalBatch, &reply, "DistanceBatchReply");
+    metrics->distance_cls_total_seconds += reply.cls_total_seconds;
+    metrics->distance_vector_ref_seconds += reply.vector_ref_seconds;
+    metrics->distance_payload_read_seconds += reply.payload_read_seconds;
+    metrics->distance_compute_seconds += reply.compute_seconds;
+    for (const auto& kv : reply.distances) {
+      result->emplace(kv.first, kv.second);
+    }
   }
 
   DistanceMultiQueryBatchReply DistanceMultiQuery(
@@ -2744,8 +2750,22 @@ class CephFacade {
 
 class DistanceReadExecutor {
  public:
+  using Clock = std::chrono::steady_clock;
+
+  struct Timing {
+    uint32_t owner = 0;
+    uint64_t chunk = 0;
+    size_t candidates = 0;
+    size_t subrequests = 0;
+    Clock::time_point completed;
+    double queue_seconds = 0.0;
+    double service_seconds = 0.0;
+    double cls_seconds = 0.0;
+  };
+
   struct Result {
     std::unordered_map<uint64_t, float> distances;
+    Timing timing;
   };
 
   using Future = std::future<Result>;
@@ -2827,7 +2847,6 @@ class DistanceReadExecutor {
   }
 
  private:
-  using Clock = std::chrono::steady_clock;
   using Target = std::pair<uint32_t, uint64_t>;
 
   struct Pending {
@@ -2893,8 +2912,9 @@ class DistanceReadExecutor {
     uint64_t bytes = 0;
     uint64_t candidates = 0;
     auto& queue = found->second;
-    while (!queue.empty() &&
-           batch.size() < cfg_.distance_microbatch_max_subrequests) {
+    const size_t max_subrequests =
+        cfg_.distance_async_only ? 1 : cfg_.distance_microbatch_max_subrequests;
+    while (!queue.empty() && batch.size() < max_subrequests) {
       const PendingPtr& next = queue.front();
       const uint64_t next_bytes = EstimatedBytes(*next);
       const uint64_t next_candidates = next->subrequest.global_ids.size();
@@ -2993,46 +3013,71 @@ class DistanceReadExecutor {
         target_metrics.limited_subrequests++;
       }
     }
-    std::vector<DistanceMultiQuerySubrequest> subrequests;
-    subrequests.reserve(batch.size());
-    for (const auto& pending : batch) {
-      subrequests.push_back(pending->subrequest);
-    }
-
-    const auto rpc_start = Clock::now();
+    auto rpc_start = Clock::now();
     double cls_service_seconds = 0.0;
     bool have_cls_service = false;
-    try {
-      const auto reply = facade.DistanceMultiQuery(
-          target.first, target.second, subrequests, &local);
-      cls_service_seconds = reply.cls_total_seconds;
-      have_cls_service = true;
-      std::unordered_map<uint64_t, const ghnsw::DistanceMultiQuerySubreply*>
-          replies;
-      for (const auto& subreply : reply.subreplies) {
-        if (!replies.emplace(subreply.subrequest_id, &subreply).second) {
-          throw ProtocolError("duplicate multi-query subreply id");
-        }
+    const auto complete = [&](const PendingPtr& pending, Result result) {
+      if (!cfg_.update_trace_out.empty()) {
+        const auto completed = Clock::now();
+        result.timing = {target.first, target.second,
+                         pending->subrequest.global_ids.size(), batch.size(), completed,
+                         std::chrono::duration<double>(dispatch_time - pending->enqueued).count(),
+                         std::chrono::duration<double>(completed - dispatch_time).count(),
+                         cls_service_seconds};
       }
-      for (const auto& pending : batch) {
-        const auto found = replies.find(pending->subrequest.subrequest_id);
-        if (found == replies.end()) {
-          pending->promise.set_exception(std::make_exception_ptr(
-              ProtocolError("missing multi-query subreply")));
-          continue;
+      pending->promise.set_value(std::move(result));
+    };
+    try {
+      if (cfg_.distance_async_only) {
+        const auto& pending = batch.front();
+        const auto& subrequest = pending->subrequest;
+        std::unordered_map<uint64_t, float> distances;
+        facade.ScoreObject(target.first, target.second, subrequest.query_vector,
+                           subrequest.global_ids, &local, &distances);
+        local.distance_logical_subrequests = 1;
+        local.max_distance_subrequests_per_rpc = 1;
+        local.distance_subrequests_per_rpc_histogram[1] = 1;
+        cls_service_seconds = local.distance_cls_total_seconds;
+        have_cls_service = true;
+        complete(pending, {std::move(distances), {}});
+      } else {
+        std::vector<DistanceMultiQuerySubrequest> subrequests;
+        subrequests.reserve(batch.size());
+        for (const auto& pending : batch) {
+          subrequests.push_back(pending->subrequest);
         }
-        if (found->second->status < 0) {
-          pending->promise.set_exception(std::make_exception_ptr(
-              CephOperationError(
-                  "distance_multi_query_subrequest",
-                  found->second->status)));
-          continue;
+        rpc_start = Clock::now();
+        const auto reply = facade.DistanceMultiQuery(
+            target.first, target.second, subrequests, &local);
+        cls_service_seconds = reply.cls_total_seconds;
+        have_cls_service = true;
+        std::unordered_map<uint64_t, const ghnsw::DistanceMultiQuerySubreply*>
+            replies;
+        for (const auto& subreply : reply.subreplies) {
+          if (!replies.emplace(subreply.subrequest_id, &subreply).second) {
+            throw ProtocolError("duplicate multi-query subreply id");
+          }
         }
-        Result result;
-        for (const auto& distance : found->second->distances) {
-          result.distances.emplace(distance.first, distance.second);
+        for (const auto& pending : batch) {
+          const auto found = replies.find(pending->subrequest.subrequest_id);
+          if (found == replies.end()) {
+            pending->promise.set_exception(std::make_exception_ptr(
+                ProtocolError("missing multi-query subreply")));
+            continue;
+          }
+          if (found->second->status < 0) {
+            pending->promise.set_exception(std::make_exception_ptr(
+                CephOperationError(
+                    "distance_multi_query_subrequest",
+                    found->second->status)));
+            continue;
+          }
+          Result result;
+          for (const auto& distance : found->second->distances) {
+            result.distances.emplace(distance.first, distance.second);
+          }
+          complete(pending, std::move(result));
         }
-        pending->promise.set_value(std::move(result));
       }
     } catch (...) {
       const std::exception_ptr error = std::current_exception();
@@ -3074,12 +3119,14 @@ class DistanceReadExecutor {
           &target_metrics.roundtrip_queue_samples,
           &target_metrics.roundtrip_queue_us_histogram);
     }
+    // The update worker measures elapsed time across the parallel calls.
+    local.remote_distance_seconds = 0.0;
     MergePhysicalMetrics(local);
   }
 
   void WorkerLoop(CephFacade& facade) {
-    const auto wait_duration =
-        std::chrono::microseconds(cfg_.distance_microbatch_wait_us);
+    const auto wait_duration = std::chrono::microseconds(
+        cfg_.distance_async_only ? 0 : cfg_.distance_microbatch_wait_us);
     while (true) {
       Target target{};
       std::vector<PendingPtr> batch;
@@ -3418,6 +3465,15 @@ class Coordinator {
     std::vector<AdjacencyBlob> pending_patches;
     std::vector<double> update_latencies_ms;
     std::string trace_records;
+    struct ExecutorTrace {
+      uint64_t waves = 0;
+      uint64_t logical_subrequests = 0;
+      uint64_t candidates = 0;
+      double last_queue_seconds = 0.0;
+      double last_service_seconds = 0.0;
+      double last_cls_seconds = 0.0;
+      DistanceReadExecutor::Timing slowest;
+    } executor_trace;
     uint64_t current_new_id = UINT64_MAX;
   };
 
@@ -3434,6 +3490,7 @@ class Coordinator {
   void AppendUpdateTrace(UpdateContext& ctx, const UpdateTraceSnapshot& before,
       uint32_t worker, uint64_t sequence, uint64_t vector_index, uint64_t label,
       uint32_t level, bool success, double started, double latency_ms,
+      size_t unique_distance_objects, size_t unique_data_objects,
       const std::string& error = "") {
     if (cfg_.update_trace_out.empty()) return;
     const auto after = TakeTraceSnapshot(ctx.metrics);
@@ -3458,9 +3515,25 @@ class Coordinator {
         << ",\"search_exclusive_ms\":" << search * 1000.0
         << ",\"patch_exclusive_ms\":" << patch * 1000.0
         << ",\"other_ms\":" << latency_ms - accounted_ms
-        << ",\"unique_distance_objects\":" << ctx.metrics.current_distance_objects.size()
-        << ",\"unique_data_objects\":" << ctx.metrics.current_data_objects.size()
-        << ",\"stages_seconds\":{";
+        << ",\"unique_distance_objects\":" << unique_distance_objects
+        << ",\"unique_data_objects\":" << unique_data_objects;
+    const auto& executor = ctx.executor_trace;
+    if (executor.waves > 0) {
+      const auto& slowest = executor.slowest;
+      out << ",\"distance_executor\":{\"waves\":" << executor.waves
+          << ",\"logical_subrequests\":" << executor.logical_subrequests
+          << ",\"candidates\":" << executor.candidates
+          << ",\"last_completion_queue_seconds_sum\":" << executor.last_queue_seconds
+          << ",\"last_completion_service_seconds_sum\":" << executor.last_service_seconds
+          << ",\"last_completion_cls_seconds_sum\":" << executor.last_cls_seconds
+          << ",\"slowest_last_completion\":{\"owner\":" << slowest.owner
+          << ",\"chunk\":" << slowest.chunk << ",\"candidates\":" << slowest.candidates
+          << ",\"batch_subrequests\":" << slowest.subrequests
+          << ",\"queue_seconds\":" << slowest.queue_seconds
+          << ",\"service_seconds\":" << slowest.service_seconds
+          << ",\"cls_seconds\":" << slowest.cls_seconds << "}}";
+    }
+    out << ",\"stages_seconds\":{";
     for (size_t i = 0; i < seconds.size(); ++i) {
       if (i) out << ',';
       out << '\"' << kTraceStages[i].first << "\":" << seconds[i];
@@ -3642,7 +3715,7 @@ class Coordinator {
 	    std::vector<std::thread> threads;
 	    threads.reserve(cfg_.update_parallelism);
     std::unique_ptr<DistanceReadExecutor> distance_executor;
-    if (cfg_.distance_microbatch) {
+    if (cfg_.distance_microbatch || cfg_.distance_async_only) {
       distance_executor = std::make_unique<DistanceReadExecutor>(cfg_);
     }
 
@@ -3685,6 +3758,7 @@ class Coordinator {
           const uint64_t label = cfg_.target_start + (i % label_span);
           uint32_t inserted_level = 0;
           ctx.current_new_id = UINT64_MAX;
+          if (!cfg_.update_trace_out.empty()) ctx.executor_trace = {};
           ctx.metrics.current_sequence = i;
           const auto before = TakeTraceSnapshot(ctx.metrics);
           begin_update_observation(&ctx.metrics);
@@ -3724,12 +3798,15 @@ class Coordinator {
                     recall_candidates, ground_truth_.at(vec_idx));
               }
             }
+            const size_t unique_distance_objects = ctx.metrics.current_distance_objects.size();
+            const size_t unique_data_objects = ctx.metrics.current_data_objects.size();
             finish_update_observation(&ctx.metrics);
             const double latency_ms = (now_sec() - update_t0) * 1000.0;
             ctx.update_latencies_ms.push_back(latency_ms);
             ctx.metrics.vectors_processed++;
             AppendUpdateTrace(ctx, before, tid, i, vec_idx, label,
-                inserted_level, true, update_t0, latency_ms);
+                inserted_level, true, update_t0, latency_ms,
+                unique_distance_objects, unique_data_objects);
             const uint64_t done = completed.fetch_add(1, std::memory_order_relaxed) + 1;
             if (done % 100 == 0) {
               std::lock_guard<std::mutex> lock(progress_mu);
@@ -3744,17 +3821,21 @@ class Coordinator {
             }
           } catch (const std::exception& error) {
             record_update_failure(&ctx.metrics, error);
-            finish_update_observation(&ctx.metrics);
             AppendUpdateTrace(ctx, before, tid, i, vec_idx, label, inserted_level,
-                false, update_t0, (now_sec() - update_t0) * 1000.0, error.what());
+                false, update_t0, (now_sec() - update_t0) * 1000.0,
+                ctx.metrics.current_distance_objects.size(),
+                ctx.metrics.current_data_objects.size(), error.what());
+            finish_update_observation(&ctx.metrics);
             if (cfg_.fail_fast) stop.store(true, std::memory_order_relaxed);
           } catch (...) {
             ctx.metrics.failed_updates++;
             ctx.metrics.failed_update_other++;
             ctx.metrics.failure_operations["unknown"]++;
-            finish_update_observation(&ctx.metrics);
             AppendUpdateTrace(ctx, before, tid, i, vec_idx, label, inserted_level,
-                false, update_t0, (now_sec() - update_t0) * 1000.0, "unknown error");
+                false, update_t0, (now_sec() - update_t0) * 1000.0,
+                ctx.metrics.current_distance_objects.size(),
+                ctx.metrics.current_data_objects.size(), "unknown error");
+            finish_update_observation(&ctx.metrics);
             if (cfg_.fail_fast) stop.store(true, std::memory_order_relaxed);
           }
         }
@@ -3860,11 +3941,27 @@ class Coordinator {
       }
       const double wait_t0 = now_sec();
       std::unordered_map<uint64_t, float> result;
+      const bool trace = !cfg_.update_trace_out.empty();
+      DistanceReadExecutor::Timing last;
       for (auto& request : pending) {
         auto values = request.future.get();
+        if (trace && values.timing.completed > last.completed) last = values.timing;
         result.insert(values.distances.begin(), values.distances.end());
       }
       ctx.metrics.remote_distance_seconds += now_sec() - wait_t0;
+      if (trace && !pending.empty()) {
+        auto& observed = ctx.executor_trace;
+        observed.waves++;
+        observed.logical_subrequests += pending.size();
+        observed.candidates += ids.size();
+        observed.last_queue_seconds += last.queue_seconds;
+        observed.last_service_seconds += last.service_seconds;
+        observed.last_cls_seconds += last.cls_seconds;
+        if (last.queue_seconds + last.service_seconds >
+            observed.slowest.queue_seconds + observed.slowest.service_seconds) {
+          observed.slowest = last;
+        }
+      }
       return result;
     }
     return ctx.ceph.Distances(query, ids, &ctx.metrics);
@@ -4688,6 +4785,8 @@ class Coordinator {
         << cfg_.distance_probe_interval_seconds << ",\n";
     out << "  \"distance_object_batch\": "
         << (cfg_.distance_object_batch ? "true" : "false") << ",\n";
+    out << "  \"distance_async_only\": "
+        << (cfg_.distance_async_only ? "true" : "false") << ",\n";
     out << "  \"distance_microbatch\": "
         << (cfg_.distance_microbatch ? "true" : "false") << ",\n";
     out << "  \"distance_microbatch_wait_us\": "
@@ -5359,6 +5458,8 @@ class Coordinator {
         << cfg_.distance_probe_interval_seconds << ",\n";
     out << "  \"distance_object_batch\": "
         << (cfg_.distance_object_batch ? "true" : "false") << ",\n";
+    out << "  \"distance_async_only\": "
+        << (cfg_.distance_async_only ? "true" : "false") << ",\n";
     out << "  \"distance_microbatch\": "
         << (cfg_.distance_microbatch ? "true" : "false") << ",\n";
     out << "  \"distance_microbatch_wait_us\": "
@@ -5541,6 +5642,8 @@ Config ParseArgs(int argc, const char** argv) {
       }
     } else if (arg == "--distance-object-batch") {
       cfg.distance_object_batch = true;
+    } else if (arg == "--distance-async-only") {
+      cfg.distance_async_only = true;
     } else if (arg == "--distance-microbatch") {
       cfg.distance_microbatch = true;
     } else if (arg == "--distance-microbatch-wait-us") {
@@ -5626,10 +5729,16 @@ Config ParseArgs(int argc, const char** argv) {
   if (cfg.distance_microbatch && cfg.mode != "update") {
     throw std::runtime_error("--distance-microbatch requires --mode update");
   }
+  if (cfg.distance_async_only &&
+      (cfg.mode != "update" || cfg.distance_mode != "osd" || cfg.distance_microbatch)) {
+    throw std::runtime_error(
+        "--distance-async-only requires OSD update mode without --distance-microbatch");
+  }
   if (cfg.distance_object_batch && cfg.distance_mode != "osd") {
     throw std::runtime_error("--distance-object-batch requires --distance-mode osd");
   }
-  cfg.distance_object_batch = cfg.distance_object_batch || cfg.distance_microbatch;
+  cfg.distance_object_batch =
+      cfg.distance_object_batch || cfg.distance_microbatch || cfg.distance_async_only;
   if (cfg.distance_target_max_inflight > 0 && !cfg.distance_microbatch) {
     throw std::runtime_error(
         "--distance-target-max-inflight requires --distance-microbatch");
@@ -5653,6 +5762,7 @@ int main(int argc, const char** argv) {
         std::cout << "nsvu-update-coordinator --mode build|update|query --input PATH "
             "--num-vectors N --dim D --M M --ef EF --distance-mode compute|osd\n"
             "[--placement-layout TSV] [--distance-object-batch]\n"
+            "update OSD: --distance-async-only parallelizes object batches using the original CLS protocol\n"
             "update OSD: --distance-microbatch enables object batching and asynchronous microbatching\n"
             "query: --input QUERY_FILE --query-results-out JSONL --recall-k K\n"
             "update: --update-input PATH --num-updates N [--update-trace-out JSONL] "
