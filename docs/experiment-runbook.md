@@ -679,7 +679,7 @@ snapshot_args=(
   --placement "$run_root/pool-placement-latest.json"
 ```
 
-`--placement` 指向当前 runner 记录的池映射文件。若使用正式 runner 的外层目录，映射文件位于 `pilot/pool-placement-latest.json`。索引更新和终态验收完成后，可先预览变动对象，再恢复。
+`--placement` 指向当前 runner 记录的池映射文件。若使用正式 runner 的外层目录，映射文件位于 `pilot/pool-placement-latest.json`。独立实验池需要在所有快照操作中传入同一个 `--pool-prefix`，即池名去掉 `_meta` 或 `_owner_N` 后的部分。脚本接受普通池映射数组，也接受包含 `pools` 字段的映射文件。索引更新和终态验收完成后，可先预览变动对象，再恢复。
 
 ```bash
 /usr/bin/python3 scripts/index-pool-snapshot.py plan "${snapshot_args[@]}"

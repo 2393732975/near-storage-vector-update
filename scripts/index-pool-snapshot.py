@@ -48,18 +48,23 @@ def load_digest():
     return digest
 
 
-def inventory(ioctx):
+def inventory(ioctx, object_not_found):
     ioctx.set_namespace("\x01")  # LIBRADOS_ALL_NSPACES
-    records = {}
+    listed = set()
     try:
         for obj in ioctx.list_objects():
-            if obj.nspace or obj.locator_key or obj.key in records:
+            if obj.nspace or obj.locator_key or obj.key in listed:
                 raise RuntimeError("Unexpected namespace, locator, or duplicate NSVU object")
-            records[obj.key] = None
+            listed.add(obj.key)
     finally:
         ioctx.set_namespace("")
-    for oid in records:
-        size, _ = ioctx.stat(oid)
+    records = {}
+    for oid in sorted(listed):
+        try:
+            size, _ = ioctx.stat(oid)
+        except object_not_found:
+            # A snapshot may keep a deleted object visible in the HEAD listing.
+            continue
         version = ioctx.get_last_version()
         if version <= 0:
             raise RuntimeError(f"Missing RADOS object version for {oid}")
@@ -91,17 +96,30 @@ def pg_layout(keyring, placement):
             raise RuntimeError(f"Pool ID, geometry, or acting OSD changed for {item['pool']}")
 
 
-def validate_placement(placement):
-    names = [p["pool"] for p in placement]
-    expected = {"nsvu_meta"} | {f"nsvu_owner_{i}" for i in range(len(names) - 1)}
-    if not 2 <= len(names) <= 6 or len(set(names)) != len(names) or set(names) != expected:
-        raise RuntimeError("Placement must name only nsvu_meta and the contiguous NSVU owner pools")
+def validate_placement(placement, prefix):
+    if prefix != "nsvu" and not re.fullmatch(
+            r"nsvu(?:c|d|m|matrix|u|x)_[a-z0-9]+(?:_[a-z0-9]+)*", prefix):
+        raise RuntimeError("Invalid NSVU experimental pool prefix")
+    if not isinstance(placement, list) or not 2 <= len(placement) <= 6:
+        raise RuntimeError("Placement must contain one NSVU meta pool and one to five owner pools")
+    expected = {f"{prefix}_meta", *(f"{prefix}_owner_{i}" for i in range(len(placement) - 1))}
+    names = [row["pool"] for row in placement]
+    if set(names) != expected:
+        raise RuntimeError("Placement must name only the specified NSVU meta and contiguous owner pools")
+    ids = set()
+    for item in placement:
+        pool_id, target = item["pool_id"], item["physical_osd"]
+        if (type(pool_id) is not int or pool_id <= 0 or pool_id in ids or
+                type(target) is not int or target < 0 or
+                item.get("pgid", f"{pool_id}.0") != f"{pool_id}.0"):
+            raise RuntimeError(f"Invalid pool ID, PG, or OSD for {item['pool']}")
+        ids.add(pool_id)
 
 
-def validate_objects(name, records):
-    if name == "nsvu_meta":
+def validate_objects(name, records, meta_pool):
+    if name == meta_pool:
         if set(records) != {"hnsw.global.meta"}:
-            raise RuntimeError("Unexpected objects in nsvu_meta")
+            raise RuntimeError(f"Unexpected objects in {name}")
     elif ("hnsw.owner.meta" not in records or any(
             oid != "hnsw.owner.meta" and not re.fullmatch(r"hnsw\.owner\.data\.\d{6,}", oid)
             for oid in records)):
@@ -122,9 +140,9 @@ def require_fresh_import(ioctx, rados):
     return count
 
 
-def capture(path, document, cluster, contexts, keyring):
+def capture(path, document, cluster, contexts, keyring, object_not_found):
     for name, ioctx in contexts.items():
-        if inventory(ioctx) != document["pools"][name]["objects"]:
+        if inventory(ioctx, object_not_found) != document["pools"][name]["objects"]:
             raise RuntimeError(f"HEAD changed since snapshot capture started in {name}")
     for name, ioctx in contexts.items():
         pool = document["pools"][name]
@@ -139,7 +157,7 @@ def capture(path, document, cluster, contexts, keyring):
         save(path, document)
     for name, ioctx in contexts.items():
         pool = document["pools"][name]
-        if inventory(ioctx) != pool["objects"]:
+        if inventory(ioctx, object_not_found) != pool["objects"]:
             raise RuntimeError(f"HEAD changed during snapshot capture in {name}")
         with cluster.open_ioctx(name) as snapshot:
             snapshot.set_read(pool["snap_id"])
@@ -154,7 +172,7 @@ def capture(path, document, cluster, contexts, keyring):
 
 def restore_pool(head, snapshot, pool, name, digest, object_not_found):
     baseline = pool["objects"]
-    current = inventory(head)
+    current = inventory(head, object_not_found)
     candidates = set(changed_objects(baseline, current)) | set(pool.get("restore_objects", []))
     rolled_back = 0
     for oid in sorted(candidates):
@@ -178,7 +196,7 @@ def restore_pool(head, snapshot, pool, name, digest, object_not_found):
                 digest.omap_digest(head, oid) != digest.omap_digest(snapshot, oid) or
                 digest.payload_digest(head, oid, size) != digest.payload_digest(snapshot, oid, size)):
             raise RuntimeError(f"Restored data or OMAP differs from the snapshot: {oid}")
-    restored = inventory(head)
+    restored = inventory(head, object_not_found)
     if set(restored) != set(baseline) or any(restored[oid]["bytes"] != baseline[oid]["bytes"] for oid in baseline):
         raise RuntimeError("Restored object inventory differs from the snapshot inventory")
     return rolled_back
@@ -190,8 +208,8 @@ def restore(path, document, cluster, contexts, rados, keyring):
     counts, restored = {}, {}
     for name, head in contexts.items():
         pool = document["pools"][name]
-        pool["restore_objects"] = sorted(set(pool.get("restore_objects", [])) |
-                                         set(changed_objects(pool["objects"], inventory(head))))
+        pending = changed_objects(pool["objects"], inventory(head, rados.ObjectNotFound))
+        pool["restore_objects"] = sorted(set(pool.get("restore_objects", [])) | set(pending))
     document["state"] = "restoring"
     save(path, document)
     for name, head in contexts.items():
@@ -199,7 +217,7 @@ def restore(path, document, cluster, contexts, rados, keyring):
         with cluster.open_ioctx(name) as snapshot:
             snapshot.set_read(pool["snap_id"])
             counts[name] = restore_pool(head, snapshot, pool, document["snapshot"], digest, rados.ObjectNotFound)
-        restored[name] = inventory(head)
+        restored[name] = inventory(head, rados.ObjectNotFound)
     pg_layout(keyring, document["placement"])
     for name, objects in restored.items():
         pool = document["pools"][name]
@@ -210,21 +228,33 @@ def restore(path, document, cluster, contexts, rados, keyring):
     return {"state": "restored", "objects_rolled_back": counts, "seconds": round(time.monotonic() - start, 3)}
 
 
-def run(args, rados):
+def run(args, rados, *, lock=None):
+    """Run a snapshot action, optionally reusing the runner's experiment lock file."""
+    if args.action not in {"capture", "plan", "restore", "drop"}:
+        raise RuntimeError(f"Unknown snapshot action: {args.action}")
+    prefix = getattr(args, "pool_prefix", None) or "nsvu"
+    meta_pool = f"{prefix}_meta"
     path = args.checkpoint.resolve()
-    document = read(path) if path.exists() else None
-    if document is None and (args.action != "capture" or args.placement is None):
-        raise RuntimeError("A new capture requires --placement and a new checkpoint file")
-    if document is not None and (document.get("schema_version") != 1 or
-            not re.fullmatch(r"nsvu-index-[a-f0-9]{32}", document.get("snapshot", ""))):
-        raise RuntimeError("Unrecognized NSVU snapshot checkpoint")
-    placement = document["placement"] if document else read(args.placement)["pools"]
-    validate_placement(placement)
     with ExitStack() as stack:
-        lock = stack.enter_context(LOCK.open("a"))
+        if lock is None:
+            lock = stack.enter_context(LOCK.open("a"))
+        elif not os.path.samestat(os.fstat(lock.fileno()), LOCK.stat()):
+            raise RuntimeError("Runner did not supply the shared experiment lock")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if (read(path) if path.exists() else None) != document:
-            raise RuntimeError("Checkpoint changed while acquiring the experiment lock")
+        document = read(path) if path.exists() else None
+        if document is None:
+            if args.action != "capture" or args.placement is None:
+                raise RuntimeError("A new capture requires --placement and a new checkpoint file")
+            source = read(args.placement)
+            placement = source["pools"] if isinstance(source, dict) else source
+        else:
+            if (document.get("schema_version") != 1 or
+                    not re.fullmatch(r"nsvu-index-[a-f0-9]{32}", document.get("snapshot", ""))):
+                raise RuntimeError("Unrecognized NSVU snapshot checkpoint")
+            if document.get("pool_prefix", "nsvu") != prefix:
+                raise RuntimeError("Snapshot checkpoint belongs to a different NSVU pool prefix")
+            placement = document["placement"]
+        validate_placement(placement, prefix)
         cluster = stack.enter_context(rados.Rados(conffile="/etc/ceph/ceph.conf", name="client.admin",
                                                   conf={"keyring": args.keyring, "rados_osd_op_timeout": "45"}))
         if cluster.get_fsid() != args.expected_fsid or (document and document["fsid"] != args.expected_fsid):
@@ -235,17 +265,19 @@ def run(args, rados):
             if contexts[item["pool"]].get_pool_id() != item["pool_id"]:
                 raise RuntimeError(f"Pool ID changed for {item['pool']}")
         if document is None:
-            count = require_fresh_import(contexts["nsvu_meta"], rados)
-            document = {"schema_version": 1, "fsid": args.expected_fsid, "placement": placement, "state": "creating",
+            count = require_fresh_import(contexts[meta_pool], rados)
+            document = {"schema_version": 1, "fsid": args.expected_fsid,
+                        "pool_prefix": prefix, "placement": placement, "state": "creating",
                         "snapshot": "nsvu-index-" + uuid.uuid4().hex, "base_nodes": count,
-                        "pools": {name: {"objects": inventory(ioctx)} for name, ioctx in contexts.items()}}
+                        "pools": {name: {"objects": inventory(ioctx, rados.ObjectNotFound)}
+                                  for name, ioctx in contexts.items()}}
             for name, pool in document["pools"].items():
-                validate_objects(name, pool["objects"])
+                validate_objects(name, pool["objects"], meta_pool)
             save(path, document)
         if args.action == "capture":
             if document["state"] != "creating":
                 raise RuntimeError("Capture needs a new or incomplete checkpoint file")
-            capture(path, document, cluster, contexts, args.keyring)
+            capture(path, document, cluster, contexts, args.keyring, rados.ObjectNotFound)
             return {"state": "ready", "snapshot": document["snapshot"], "base_nodes": document["base_nodes"]}
         if args.action == "drop":
             if document["state"] == "restoring":
@@ -270,8 +302,8 @@ def run(args, rados):
             pool = document["pools"][name]
             if ioctx.lookup_snap(document["snapshot"]).snap_id != pool["snap_id"]:
                 raise RuntimeError(f"Snapshot ID changed in {name}")
-            current = inventory(ioctx)
-            validate_objects(name, current.keys() | pool["objects"].keys())
+            current = inventory(ioctx, rados.ObjectNotFound)
+            validate_objects(name, current.keys() | pool["objects"].keys(), meta_pool)
             changes[name] = sorted(set(changed_objects(pool["objects"], current)) |
                                    (set(pool.get("restore_objects", [])) &
                                     (current.keys() | pool["objects"].keys())))
@@ -285,6 +317,8 @@ def main():
     parser.add_argument("action", choices=("capture", "plan", "restore", "drop"))
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--placement", type=Path, help="Runner pool-placement-latest.json for a new capture")
+    parser.add_argument("--pool-prefix", default="nsvu",
+                        help="Exact NSVU experiment pool prefix used for all checkpoint actions")
     parser.add_argument("--keyring", required=True)
     parser.add_argument("--expected-fsid", required=True)
     args = parser.parse_args()
