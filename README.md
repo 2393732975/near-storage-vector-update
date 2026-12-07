@@ -15,7 +15,7 @@
 
 四数据集高召回基线已完成 12 对、24 个合格 case。OSD/CLS 相对同期 Compute 的平均更新延迟降低 22.59%–29.36%。OSD 的距离访问仍占更新耗时的 90.22%–92.52%，主要成本为细粒度对象调用和对象内取数。单 Coordinator、四 worker 下，全局元数据约为 2.25–2.37 ms/次更新。 [四数据集高召回基线报告](docs/reports/high-recall-baseline-four-dataset-report-2026-11-30.md)
 
-GIST1M 已完成 METIS 对象布局的离线回放和 Ceph 在线对照。Deep100M 已完成高召回二级聚合五组诊断，异步派发出现 P99 回退，零等待合批抵消了一部分开销。两项优化的组合实验和高召回多数据集验收仍待完成。[二级聚合报告](docs/reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md) · [现行实施方案](docs/optimization-implementation-plan.md)
+GIST1M 已完成 METIS 的离线回放、Ceph 布局对照及两级聚合组合组。组合组相对原始 OSD/CLS baseline 的平均更新延迟下降 53.53%，P99 下降 37.65%，属于同图跨批次比较。Deep100M 已完成高召回二级聚合五组诊断，异步派发出现 P99 回退，零等待合批抵消了一部分开销。[GIST1M 组合实验](docs/reports/metis-gist1m-layout-evaluation-2026-11-30.md) · [Deep100M 二级聚合诊断](docs/reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md)
 
 ## 目录结构
 
