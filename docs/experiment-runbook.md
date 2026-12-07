@@ -27,11 +27,12 @@ worker，固定 `frontier_window=1`，关闭自适应 frontier、跨更新微批
 90%，同轮绝对差不超过 0.5 个百分点。统一参数批次里 Text2Image10M 的旧配置 case
 用于诊断，正式 Text2Image10M 对照取重测目录。
 
-下一轮优先在高召回配置下做同期 OSD-only 布局对照。两组都采用同步 OSD/CLS，
-冻结同轮图、更新和查询输入，比较取模和 METIS 对象布局。取得布局结果后再拆分
-异步执行与同对象微批的收益。 [优化实施方案](optimization-implementation-plan.md)
+GIST1M 已完成取模与 METIS 的同步 OSD-only 布局对照。Deep100M 已完成高召回
+二级聚合五组诊断，结果在本机 `results/deep100m-aggregation-20261207T055223Z-ARrd1bfb/`。
+复核 `manifest.json` 和 `summary.json`，并到 `cases/rep-1/` 查阅每组性能与质量记录。
+[二级聚合实验报告](reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md#deep100m-高召回五组诊断) · [优化实施方案](optimization-implementation-plan.md)
 
-下文 PPT runner 与阶段 0/1/5A/6 命令用于追溯历史实验。当前高召回对照以本节
+下文 PPT runner 与阶段 0/1/5A/6 命令用于追溯历史实验。当前高召回基线以本节
 两批冻结工件为准。采用四 OSD 布局前，按运行清单核对实际 OSD、PG 健康和映射。
 
 ### METIS 对象布局

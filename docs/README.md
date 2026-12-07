@@ -5,7 +5,7 @@
 
 ## 当前文档
 
-- [近存储向量更新优化实施方案](optimization-implementation-plan.md) 先实施 METIS 对象布局，再验证异步读与微批，并设计组合实验。
+- GIST1M 的 METIS 布局对照和 Deep100M 的二级聚合首轮诊断已完成，后续安排见[近存储向量更新优化实施方案](optimization-implementation-plan.md)。
 - [GIST1M 的 METIS 对象布局离线评估](reports/metis-gist1m-layout-evaluation-2026-11-30.md) 汇总三份冻结图的对象扇出、逻辑距离批次数和访问集中度。
 - [四数据集高召回向量更新基线实验报告](reports/high-recall-baseline-four-dataset-report-2026-11-30.md) 汇总四个数据集的 24 个合格 case，记录 Text2Image10M 调参、逐轮 Compute 与 OSD/CLS 结果、距离和元数据瓶颈、尾延迟与实验周转。
 - [源码阅读指南](source-reading-guide.md)：从 ID 与对象布局、基础图导入、在线更新调用链到 CLS、只读执行器、检查器和实验门禁，附源码定位、流程图、阅读顺序与验证练习。
@@ -29,7 +29,7 @@
 - [阶段 5A 只读执行器可行性与重复验证报告](reports/phase5a-read-executor-feasibility-report-2026-10-12.md)：等待窗口扫描、250 μs 三轮正式重复、配对 Recall、异步收益来源和后续并行度门禁。
 - [阶段 5A 并发度消融报告](reports/phase5a-concurrency-ablation-report-2026-10-13.md)：执行器线程与更新并发度扫描、异步/合批收益拆分、饱和点和质量门禁限制。
 - [阶段 5A 固定轨迹质量与性能门禁报告](reports/phase5a-fixed-trace-validation-report-2026-10-15.md)：冻结同一基础图后的串行精确轨迹、并行三轮质量复核与正式参数决策。
-- [阶段 5A 四数据集正式 A/B 报告](reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md)：同基础图配对的 24-case 正式结果、Deep100M P99 失败分析与阶段 6 决策。
+- 四数据集 24 个正式 A/B case、Deep100M 访问分散与尾延迟分析、12 月高召回五组诊断，以及二级聚合实验历程见[阶段 5A 四数据集正式 A/B 报告](reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md)。
 - [阶段 6 Deep100M Per-Target Inflight 扫描报告](reports/phase6-deep100m-inflight-scan-report-2026-11-12.md)：固定上限三轮消融、逐 target 尾部观测、稳健性限制与 AIMD 暂缓结论。
 - [Compute-node 背景实验报告](reports/compute-background-report-2026-09-23.md)：PPT 背景数据移动实验的零失败复现结果。
 
