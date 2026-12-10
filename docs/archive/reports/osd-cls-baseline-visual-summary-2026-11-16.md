@@ -93,7 +93,7 @@ hnswlib 构建 base 图、转换编号并导入 → 在线替换 → 保存指�
 
 ### 3.2 Compute 路线与阶段 2 OSD baseline 对比
 
-![图 1：Compute 路线与阶段 2 OSD baseline 的延迟和吞吐](../figures/osd-baseline-optimizations/01-baselines-through-phase2.png)
+![图 1：Compute 路线与阶段 2 OSD baseline 的延迟和吞吐](../../figures/osd-baseline-optimizations/01-baselines-through-phase2.png)
 
 图中每个数据集只有两组：**compute 路线使用阶段 1 的严格原生 RADOS C0，OSD
 baseline 使用阶段 2 的 M2**。两组各有三次独立重导入，但来自不同实验批次；本图用于
@@ -134,7 +134,7 @@ Deep/SIFT 的第三轮有明显长尾，不能把阶段 2 的 P99 当作稳定�
 
 ## 4. 主基线瓶颈：使用阶段 2 数据重新拆分
 
-![图 2：阶段 2 完整阶段与距离内部组成](../figures/osd-baseline-optimizations/02-phase2-cost-profile.png)
+![图 2：阶段 2 完整阶段与距离内部组成](../../figures/osd-baseline-optimizations/02-phase2-cost-profile.png)
 
 这里各阶段按成功更新数加权，单位为 ms/update，与上一节三轮等权均值不同。
 
@@ -170,7 +170,7 @@ Deep/SIFT 的第三轮有明显长尾，不能把阶段 2 的 P99 当作稳定�
 20% 内选择扩展前缀。目标是在一次同步搜索中把同对象候选合并；高层仍保持 W1。
 固定 W4/W8 的早期尝试没有形成有效收益，随后进入修复后的自适应 W8 可行性实验。
 
-![图 3：阶段 3 请求减少与延迟回退](../figures/osd-baseline-optimizations/03-frontier-effects.png)
+![图 3：阶段 3 请求减少与延迟回退](../../figures/osd-baseline-optimizations/03-frontier-effects.png)
 
 下面是 GIST1M、30 s 配置窗、每配置一轮的修复后实测值。对照为**同批 W1**，
 不使用历史阶段 2 的 350.664 ms 作为分母。
@@ -218,7 +218,7 @@ flowchart LR
 
 ### 6.2 四数据集正式收益：使用同期重跑的 M2 控制
 
-![图 4：阶段 5A 的平均延迟、P99 与吞吐变化](../figures/osd-baseline-optimizations/04-stage5a-formal-effects.png)
+![图 4：阶段 5A 的平均延迟、P99 与吞吐变化](../../figures/osd-baseline-optimizations/04-stage5a-formal-effects.png)
 
 本批每个 dataset/repetition 构建一份冻结 HNSW cache，同一对 control/optimized
 使用同图，交替执行顺序；每组各三轮。控制组关闭只读执行器，优化组开启上述 5A 参数。
@@ -239,7 +239,7 @@ Deep 三轮平均延迟分别改善 8.47%、3.14%、7.26%，但 P99 分别上升
 
 ### 6.3 收益来自哪里：等待重叠明显，物理合批有限
 
-![图 5：阶段 5A 等待缩短与弱合批](../figures/osd-baseline-optimizations/05-stage5a-mechanism.png)
+![图 5：阶段 5A 等待缩短与弱合批](../../figures/osd-baseline-optimizations/05-stage5a-mechanism.png)
 
 下表阶段耗时按成功数加权，CLS 调用按三轮总尝试数归一化，子请求/RPC 为总量比。
 
@@ -281,7 +281,7 @@ Deep 三轮平均延迟分别改善 8.47%、3.14%、7.26%，但 P99 分别上升
 **本节的 uncapped 已经启用 5A，所以本节衡量的是“5A 上再加 cap”的增量效果，
 不是相对阶段 2 未优化基线的总收益。**
 
-![图 6：阶段 6 cap 效果与逐轮 P99](../figures/osd-baseline-optimizations/06-stage6-inflight-effects.png)
+![图 6：阶段 6 cap 效果与逐轮 P99](../../figures/osd-baseline-optimizations/06-stage6-inflight-effects.png)
 
 Deep100M，每 cap 三轮，同一轮共享基础图，更新并发 4、executor 5、等待 250 μs。
 12 case、27,701 次更新，全部零失败/重试、checker pass，9/9 共同前缀 Recall 通过。
@@ -349,17 +349,17 @@ cap=1 吞吐均值提高 2.31%，但改善并不逐轮成立：
 
 | 图 | 内容 | 矢量文件 |
 | --- | --- | --- |
-| 1 | Compute路线与阶段2 OSD baseline的延迟、吞吐 | [SVG](../figures/osd-baseline-optimizations/01-baselines-through-phase2.svg) |
-| 2 | 阶段2完整阶段与距离内部成本 | [SVG](../figures/osd-baseline-optimizations/02-phase2-cost-profile.svg) |
-| 3 | 阶段3 frontier减少请求但延迟回退 | [SVG](../figures/osd-baseline-optimizations/03-frontier-effects.svg) |
-| 4 | 阶段5A四数据集正式收益与Deep P99失败 | [SVG](../figures/osd-baseline-optimizations/04-stage5a-formal-effects.svg) |
-| 5 | 阶段5A的等待重叠与弱物理合批 | [SVG](../figures/osd-baseline-optimizations/05-stage5a-mechanism.svg) |
-| 6 | 阶段6固定cap的均值和逐轮P99 | [SVG](../figures/osd-baseline-optimizations/06-stage6-inflight-effects.svg) |
+| 1 | Compute路线与阶段2 OSD baseline的延迟、吞吐 | [SVG](../../figures/osd-baseline-optimizations/01-baselines-through-phase2.svg) |
+| 2 | 阶段2完整阶段与距离内部成本 | [SVG](../../figures/osd-baseline-optimizations/02-phase2-cost-profile.svg) |
+| 3 | 阶段3 frontier减少请求但延迟回退 | [SVG](../../figures/osd-baseline-optimizations/03-frontier-effects.svg) |
+| 4 | 阶段5A四数据集正式收益与Deep P99失败 | [SVG](../../figures/osd-baseline-optimizations/04-stage5a-formal-effects.svg) |
+| 5 | 阶段5A的等待重叠与弱物理合批 | [SVG](../../figures/osd-baseline-optimizations/05-stage5a-mechanism.svg) |
+| 6 | 阶段6固定cap的均值和逐轮P99 | [SVG](../../figures/osd-baseline-optimizations/06-stage6-inflight-effects.svg) |
 
 正文使用PNG，各图同时保存SVG，可用于PPT。新绘图程序
-[plot-osd-evolution.py](../../scripts/plot-osd-evolution.py)直接读取75个历史case
+[plot-osd-evolution.py](../../../scripts/plot-osd-evolution.py)直接读取75个历史case
 （阶段1 24 + 阶段2 12 + 阶段3 3 + 阶段5A 24 + 阶段6 12），核对来源提交与路径。
-它复用[阶段1绘图工具](../../scripts/plot-osd-baseline.py)的统计/字体辅助函数，
+它复用[阶段1绘图工具](../../../scripts/plot-osd-baseline.py)的统计/字体辅助函数，
 不会读取大型HNSW cache，也不连接Ceph。
 
 ```bash
@@ -370,7 +370,7 @@ python scripts/plot-osd-evolution.py \
 ```
 
 依赖Matplotlib和中文字体。原始JSON、字体、虚拟环境不提交仓库。阶段1旧六图仍可
-在[原图目录](../figures/osd-cls-baseline/)查看，全部明确标注阶段1：用于严格C0/B0
+在[原图目录](../../figures/osd-cls-baseline)查看，全部明确标注阶段1：用于严格C0/B0
 历史明细，不替代这里的阶段2主基线，也不代表后续优化效果。
 
 ### 9.3 可以据此形成的结论
@@ -389,6 +389,6 @@ python scripts/plot-osd-evolution.py \
 - [阶段1严格Raw-RADOS/OSD](phase1-strict-raw-vs-osd-report-2026-09-30.md)
 - [阶段2 OSD全量回归](phase2-osd-full-regression-report-2026-10-10.md)
 - [阶段3 frontier可行性](phase3-frontier-feasibility-report-2026-10-10.md)
-- [阶段5A四数据集正式A/B](phase5a-four-dataset-formal-ab-report-2026-10-27.md)
+- [阶段5A四数据集正式A/B](../../reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md)
 - [阶段6固定inflight扫描](phase6-deep100m-inflight-scan-report-2026-11-12.md)
-- [优化实施方案](../optimization-implementation-plan.md)
+- [优化实施方案](../../optimization-implementation-plan.md)

@@ -64,7 +64,7 @@ M2 控制组，与阶段 2 历史 M2 的实现角色相同，但测试时间和�
 的 0.07%–0.77%。近存储计算已经减少了候选向量返回客户端的需要，但大量小请求
 仍然保留。
 
-[阶段 5A 正式报告](phase5a-four-dataset-formal-ab-report-2026-10-27.md)中，物理
+[阶段 5A 正式报告](../../reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md)中，物理
 CLS 调用数只减少 1.74%–8.60%，每个物理 RPC 的逻辑子请求数只有 1.018–1.079。
 Deep100M 一次更新触达约 363 个距离对象，跨 update 合并机会尤其有限。
 
@@ -81,7 +81,7 @@ Deep100M 一次更新触达约 363 个距离对象，跨 update 合并机会尤�
 一次 HNSW 更新需要逐步搜索图。当前候选的距离结果会决定后面继续访问哪些节点，
 因此不能把整次更新需要的对象一开始就全部列出并一次性读取。
 
-同时，[当前 PlacementResolver](../../include/nsvu/placement.hpp)按 global ID
+同时，[当前 PlacementResolver](../../../include/nsvu/placement.hpp)按 global ID
 取模选择 owner，再按固定容量划分对象。这个规则易于计算，但没有让图中相近的
 节点优先处于同一对象。搜索得到的一组邻居分散到很多对象后，每个对象往往只剩
 一个候选。
@@ -127,7 +127,7 @@ bytes 和对象扇出。判断优化是否有效时，先明确减少的是调�
 | 阶段 6 固定 inflight 上限 | cap=1 三轮均值改善，但两轮平均延迟与 P99 回退 | 保留复测候选，默认上限仍为 0 |
 
 依据：[阶段 3 可行性报告](phase3-frontier-feasibility-report-2026-10-10.md)、
-[阶段 5A 正式报告](phase5a-four-dataset-formal-ab-report-2026-10-27.md)、
+[阶段 5A 正式报告](../../reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md)、
 [阶段 6 正式报告](phase6-deep100m-inflight-scan-report-2026-11-12.md)。
 
 ### 原因解释与逐轮证据
@@ -184,7 +184,7 @@ RPC、CLS service、推导 roundtrip/queue 分位数、峰值 inflight 和限流
 仍然缺少的是：将某一次慢更新与它提交的逻辑子请求、物理 RPC、目标对象、限流
 事件和后续 patch 阶段连接起来。源码中的 `RunUpdateParallel` 保存更新总耗时；
 `DistanceReadExecutor` 汇总目标级指标，但现有输出不足以重建慢更新的关键路径。
-依据：[Coordinator](../../src/coordinator/update_coordinator.cc)以及
+依据：[Coordinator](../../../src/coordinator/update_coordinator.cc)以及
 [阶段 6 报告的尾部观测](phase6-deep100m-inflight-scan-report-2026-11-12.md)。
 
 ### 为什么整体分位数不能解释慢更新
@@ -223,7 +223,7 @@ roundtrip/queue P95 只改善 3.23%，但三轮 update P99 均值下降 51.60%�
 
 当前实现具备对象内幂等重试，但没有持久化的 Update Intent、完整 Saga 状态机和恢复器。更新依次创建新节点、写入邻接、修补其他节点邻接、完成全局元数据更新，再 CAS 切换 label，最后标记旧节点 stale。这些步骤涉及多个对象，无法作为一个原子操作提交。普通异常处理记录失败并结束该次尝试，没有针对整次更新执行自动补全或回滚。
 
-依据为 [Coordinator 更新流程](../../src/coordinator/update_coordinator.cc) 中的 `RunUpdateParallel`、`InsertOneParallel`（基准提交 `b7395cc` 第 3353、3402、3898 行），以及[正确性基线](../correctness-observability-baseline.md)第 58–69 行。对象内幂等重放已验证，与跨对象崩溃恢复是不同能力；[当时的阶段 4 方案](../archive/optimization-implementation-plan-2026-11-12.md#7-阶段-4可恢复更新与可扩展元数据)明确将后者列为待实现工作。
+依据为 [Coordinator 更新流程](../../../src/coordinator/update_coordinator.cc) 中的 `RunUpdateParallel`、`InsertOneParallel`（基准提交 `b7395cc` 第 3353、3402、3898 行），以及[正确性基线](../../correctness-observability-baseline.md)第 58–69 行。对象内幂等重放已验证，与跨对象崩溃恢复是不同能力；[当时的阶段 4 方案](../optimization-implementation-plan-2026-11-12.md#7-阶段-4可恢复更新与可扩展元数据)明确将后者列为待实现工作。
 
 ### 解释与具体例子
 
@@ -256,7 +256,7 @@ flowchart LR
 
 raw-RADOS 路径使用进程内静态 mutex 协调多个 worker 的读改写。`RawCasLabel` 先读取 label，在客户端检查预期值，再写回；ID 预留和邻接 patch 也依赖相应锁。它们适用于当前一个 Coordinator 进程中的多线程，不能把锁的保护范围延伸到另一进程。
 
-证据见 [Coordinator](../../src/coordinator/update_coordinator.cc) 的 `raw_meta_mutex`、`raw_object_mutex`、`RawCasLabel`、`RawReserveInsert`（`b7395cc` 第 832、1976、2289 行）。CLS 路径具有对象内原子 CAS，但[当时的实施计划](../archive/optimization-implementation-plan-2026-11-12.md#7-阶段-4可恢复更新与可扩展元数据)仍将多 Coordinator 扩展列为阶段 4 的目标。
+证据见 [Coordinator](../../../src/coordinator/update_coordinator.cc) 的 `raw_meta_mutex`、`raw_object_mutex`、`RawCasLabel`、`RawReserveInsert`（`b7395cc` 第 832、1976、2289 行）。CLS 路径具有对象内原子 CAS，但[当时的实施计划](../optimization-implementation-plan-2026-11-12.md#7-阶段-4可恢复更新与可扩展元数据)仍将多 Coordinator 扩展列为阶段 4 的目标。
 
 ### 解释与具体例子
 
@@ -274,7 +274,7 @@ raw-RADOS 路径使用进程内静态 mutex 协调多个 worker 的读改写。`
 
 ### 事实与证据
 
-现有 Recall 来自插入搜索的 level-0 候选，并与原始 base 的 ground truth 比较。[实验手册](../experiment-runbook.md)第 336–339 行明确说明，这是更新提交前的静态回归指标，动态语料精确 Recall 需要重新计算 ground truth。实现见 [Coordinator](../../src/coordinator/update_coordinator.cc) 的 `InsertOneParallel` 和 `RecordRecall`（`b7395cc` 第 3868、3915 行）。
+现有 Recall 来自插入搜索的 level-0 候选，并与原始 base 的 ground truth 比较。[实验手册](../../experiment-runbook.md)第 336–339 行明确说明，这是更新提交前的静态回归指标，动态语料精确 Recall 需要重新计算 ground truth。实现见 [Coordinator](../../../src/coordinator/update_coordinator.cc) 的 `InsertOneParallel` 和 `RecordRecall`（`b7395cc` 第 3868、3915 行）。
 
 [固定轨迹报告](phase5a-fixed-trace-validation-report-2026-10-15.md)已经提供串行轨迹一致与并行配对质量证据，但本次审查未找到针对长期更新后有效向量集合的独立查询、精确 GT 重算及正式稳态报告。
 
@@ -294,7 +294,7 @@ raw-RADOS 路径使用进程内静态 mutex 协调多个 worker 的读改写。`
 
 ### 事实与证据
 
-当前替换为新节点分配新 ID，写入新向量；`cls_mark_node_stale` 仅修改旧 `VectorRef.flags`，不删除旧 payload 或邻接。证据见 [CLS stale 实现](../../src/cls/hnsw_cls.cc)（`b7395cc` 第 832–853 行）与 [Coordinator 新节点创建](../../src/coordinator/update_coordinator.cc)第 3823–3831 行。本次在源码、工具和正式报告中未找到面向持续更新索引的 stale 回收、按当前有效语料压缩重建流程或长期空间稳态验证。现有 importer 可以构建基础 HNSW 图，这不等于已经具备维护动态索引的回收重建流程。
+当前替换为新节点分配新 ID，写入新向量；`cls_mark_node_stale` 仅修改旧 `VectorRef.flags`，不删除旧 payload 或邻接。证据见 [CLS stale 实现](../../../src/cls/hnsw_cls.cc)（`b7395cc` 第 832–853 行）与 [Coordinator 新节点创建](../../../src/coordinator/update_coordinator.cc)第 3823–3831 行。本次在源码、工具和正式报告中未找到面向持续更新索引的 stale 回收、按当前有效语料压缩重建流程或长期空间稳态验证。现有 importer 可以构建基础 HNSW 图，这不等于已经具备维护动态索引的回收重建流程。
 
 ### 解释与具体例子
 
@@ -358,8 +358,8 @@ BlueStore 后台活动和磁盘状态重置为完全相同。导入本身也会�
 
 ### 9.1 “三轮不回退”与“均值不回退”没有清楚区分
 
-[当时的阶段 6 方案](../archive/optimization-implementation-plan-2026-11-12.md#9-阶段-6拥塞感知调度)写
-“Deep100M 三轮 P99 不回退”；[阶段 6 runner](../../scripts/run-stage6-inflight-scan.sh)
+[当时的阶段 6 方案](../optimization-implementation-plan-2026-11-12.md#9-阶段-6拥塞感知调度)写
+“Deep100M 三轮 P99 不回退”；[阶段 6 runner](../../../scripts/run-stage6-inflight-scan.sh)
 第 193–227 行实际执行的是：
 
 ```text
@@ -460,16 +460,16 @@ runner 默认的 `HISTORICAL_M2_LATENCY_MS=511.790` 与阶段 5A 控制组一致
 
 | 内容 | 主要依据 |
 | --- | --- |
-| 计划、阶段依赖与门禁 | [优化实施方案](../optimization-implementation-plan.md) |
+| 计划、阶段依赖与门禁 | [优化实施方案](../../optimization-implementation-plan.md) |
 | 严格 raw/CLS 路径与最初瓶颈 | [阶段 1 正式报告](phase1-strict-raw-vs-osd-report-2026-09-30.md) |
 | 阶段 2 历史 M2 数据 | [阶段 2 全量回归](phase2-osd-full-regression-report-2026-10-10.md) |
 | 同步 frontier 负面结论 | [阶段 3 可行性报告](phase3-frontier-feasibility-report-2026-10-10.md) |
 | 固定轨迹质量检查 | [阶段 5A 固定轨迹报告](phase5a-fixed-trace-validation-report-2026-10-15.md) |
-| 四数据集性能与质量 | [阶段 5A 正式 A/B](phase5a-four-dataset-formal-ab-report-2026-10-27.md) |
+| 四数据集性能与质量 | [阶段 5A 正式 A/B](../../reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md) |
 | 固定上限扫描、尾部与历史对照 | [阶段 6 正式报告](phase6-deep100m-inflight-scan-report-2026-11-12.md) |
-| 幂等与当前正确性边界 | [正确性基线](../correctness-observability-baseline.md)、[Coordinator](../../src/coordinator/update_coordinator.cc)、[CLS](../../src/cls/hnsw_cls.cc) |
-| Recall 与缓存口径 | [实验复现手册](../experiment-runbook.md) |
-| 实际门禁与 cache 流程 | [阶段 6 runner](../../scripts/run-stage6-inflight-scan.sh) |
+| 幂等与当前正确性边界 | [正确性基线](../../correctness-observability-baseline.md)、[Coordinator](../../../src/coordinator/update_coordinator.cc)、[CLS](../../../src/cls/hnsw_cls.cc) |
+| Recall 与缓存口径 | [实验复现手册](../../experiment-runbook.md) |
+| 实际门禁与 cache 流程 | [阶段 6 runner](../../../scripts/run-stage6-inflight-scan.sh) |
 
 本次核对了关键汇总数字与代码路径，没有重新执行完整历史实验、重算全部原始统计、
 审计所有代码或注入故障。“未找到某项能力”限定于本仓库检查到的源码、工具和正式

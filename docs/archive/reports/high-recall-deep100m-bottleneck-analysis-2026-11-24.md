@@ -8,7 +8,7 @@
 
 ## 1. 对照条件和验收结果
 
-两条路线在每轮从 SHA-256 相同的冻结基础图独立导入，使用相同的更新输入、查询和精确有效标签真值。rep1 先跑 Compute，rep2 先跑 OSD/CLS。两轮使用各自的冻结基础图。四个 case 均使用 HNSW `M=16`、`efConstruction=200`、`efUpdate=efQuery=256`、`frontier_window=1` 和 4 个更新 worker。数据分为四个 owner，分别放置在 osd.0、osd.2、osd.3、osd.4，四个数据池采用单 PG、单副本。异步只读执行器、跨请求微批、按目标限流、自适应 frontier 和 Noop 探针均关闭。Compute 使用原生 RADOS，OSD 路线用 CLS 在数据对象上执行距离操作。两条路线共享索引布局和覆盖更新协议。[两条路线的实现对照](compute-osd-baseline-architecture-2026-11-23.md) · [对象布局和 CRUSH 放置](metadata-management-and-crush-placement-2026-11-23.md)
+两条路线在每轮从 SHA-256 相同的冻结基础图独立导入，使用相同的更新输入、查询和精确有效标签真值。rep1 先跑 Compute，rep2 先跑 OSD/CLS。两轮使用各自的冻结基础图。四个 case 均使用 HNSW `M=16`、`efConstruction=200`、`efUpdate=efQuery=256`、`frontier_window=1` 和 4 个更新 worker。数据分为四个 owner，分别放置在 osd.0、osd.2、osd.3、osd.4，四个数据池采用单 PG、单副本。异步只读执行器、跨请求微批、按目标限流、自适应 frontier 和 Noop 探针均关闭。Compute 使用原生 RADOS，OSD 路线用 CLS 在数据对象上执行距离操作。两条路线共享索引布局和覆盖更新协议。[两条路线的实现对照](../../reports/compute-osd-baseline-architecture-2026-11-23.md) · [对象布局和 CRUSH 放置](../../reports/metadata-management-and-crush-placement-2026-11-23.md)
 
 正式清单记录性能二进制源码提交为 `f38821dc8b295644e4e744f655b898b33bbe4a52`，Ceph OSD 为 Quincy `17.2.8`，部署的 CLS SHA-256 为 `1721ad9ba8fc633f34b9e2a4aed3a8f0060cb9e0cdba2baecbb74d2eab4f6106`。各 case 从本地冻结图全量导入后开始更新。本次对照没有单独控制或测量 BlueStore 缓存冷热。环境记录见 `results/high-recall-formal-20261122T135707Z/manifest.json`。
 
@@ -25,9 +25,9 @@
 
 ### 2.1 把候选向量留在 OSD 后，每次更新仍耗约 2.71 秒做距离操作
 
-下表对每条路线将两轮的阶段累计秒数相加，再除以 4,000 次更新。占比的分母是所有 worker 累计的更新耗时，吞吐的分母则是并行运行的墙钟时间。图搜索（排除距离）和反向邻接补丁采用互斥阶段口径。逐 case 的 `graph_search_distance_seconds` 与 `remote_distance_seconds` 相等，补丁准备的距离计时为零，因此这四个 case 的距离时间均出现在 HNSW 搜索内。[阶段口径](../stage-profiling.md) · [协调器阶段统计](../../src/coordinator/update_coordinator.cc#L4580)
+下表对每条路线将两轮的阶段累计秒数相加，再除以 4,000 次更新。占比的分母是所有 worker 累计的更新耗时，吞吐的分母则是并行运行的墙钟时间。图搜索（排除距离）和反向邻接补丁采用互斥阶段口径。逐 case 的 `graph_search_distance_seconds` 与 `remote_distance_seconds` 相等，补丁准备的距离计时为零，因此这四个 case 的距离时间均出现在 HNSW 搜索内。[阶段口径](../../stage-profiling.md) · [协调器阶段统计](../../../src/coordinator/update_coordinator.cc#L4580)
 
-![两条路线的平均更新耗时及 OSD 距离阶段拆分](../figures/high-recall-deep100m-bottlenecks/01-update-stages.png)
+![两条路线的平均更新耗时及 OSD 距离阶段拆分](../../figures/high-recall-deep100m-bottlenecks/01-update-stages.png)
 
 | 平均每次更新 | Compute | OSD/CLS |
 | --- | ---: | ---: |
@@ -37,7 +37,7 @@
 | 全局元数据更新 | 2.92 ms | 2.29 ms |
 | label CAS | 3.07 ms | 3.11 ms |
 
-Compute 在同一对象上先通过原生 RADOS 取候选 `VecRef`，再读向量字节并在计算端算距离。距离阶段每次更新约 3,596.92 ms 记在取数 RPC 上，占该阶段 99.82%，在计算端做距离算术只用约 5.10 ms。OSD/CLS 将查 `VecRef`、读 payload、算距离合并到同一次距离调用内，向协调器回传距离。距离阶段少了 890.82 ms，而端到端少了 845.62 ms。图搜索中排除距离后的计时增加 47.32 ms，抵消了部分收益。现有阶段计时只能定位到这部分搜索，无法进一步解释两条路线在该项的差异。[原生 RADOS 读取](../../src/coordinator/update_coordinator.cc#L1890) · [CLS 距离实现](../../src/cls/hnsw_cls.cc#L524)
+Compute 在同一对象上先通过原生 RADOS 取候选 `VecRef`，再读向量字节并在计算端算距离。距离阶段每次更新约 3,596.92 ms 记在取数 RPC 上，占该阶段 99.82%，在计算端做距离算术只用约 5.10 ms。OSD/CLS 将查 `VecRef`、读 payload、算距离合并到同一次距离调用内，向协调器回传距离。距离阶段少了 890.82 ms，而端到端少了 845.62 ms。图搜索中排除距离后的计时增加 47.32 ms，抵消了部分收益。现有阶段计时只能定位到这部分搜索，无法进一步解释两条路线在该项的差异。[原生 RADOS 读取](../../../src/coordinator/update_coordinator.cc#L1890) · [CLS 距离实现](../../../src/cls/hnsw_cls.cc#L524)
 
 | OSD/CLS 距离阶段拆分 | 每次更新 | 占距离阶段 |
 | --- | ---: | ---: |
@@ -47,7 +47,7 @@ Compute 在同一对象上先通过原生 RADOS 取候选 `VecRef`，再读向�
 | CLS 距离算术 | 2.16 ms | 0.08% |
 | CLS 其余计时 | 10.57 ms | 0.39% |
 
-首项约占整次更新的 56.37%。代码字段名为 `distance_roundtrip_queue_seconds`，按协调器计时与 CLS 内部计时的差值计算。当前关闭 `distance_split_probe` 和逐 RPC 跟踪，只能看到这个合计，无法量化其中客户端开销、网络往返和 OSD 执行前排队各占多少，也无法据此给各 OSD 排名。CLS 计时内，向量 payload 读取占约 83%，现有数据也无法继续划分缓存命中和物理读盘。[距离计时的计算](../../src/coordinator/update_coordinator.cc#L4596)
+首项约占整次更新的 56.37%。代码字段名为 `distance_roundtrip_queue_seconds`，按协调器计时与 CLS 内部计时的差值计算。当前关闭 `distance_split_probe` 和逐 RPC 跟踪，只能看到这个合计，无法量化其中客户端开销、网络往返和 OSD 执行前排队各占多少，也无法据此给各 OSD 排名。CLS 计时内，向量 payload 读取占约 83%，现有数据也无法继续划分缓存命中和物理读盘。[距离计时的计算](../../../src/coordinator/update_coordinator.cc#L4596)
 
 ### 2.2 OSD 减少了 RPC，应用层字节总量反而上升
 
@@ -61,17 +61,17 @@ Compute 在同一对象上先通过原生 RADOS 取候选 `VecRef`，再读向�
 
 距离批次数持平，全部调用少了约 48.6%。OSD 免去了每次更新向 Compute 返回约 1.96 MB 的候选向量，但每个 CLS 距离批次都要携带一份 96 维 F32 查询向量。384 字节乘以约 5,004 批，相当于每次更新约 1.92 MB 的查询向量发送量，已包含在表中的应用层请求。两条路线的请求和响应合计上升约 15.7%。字节来自应用层的操作计数，网卡流量和消息头未在此测量。数据取自 `update.json` 的 `operation_profile`、`raw_operation_profile` 和 `observability`。
 
-两条路线都有约 98.3% 的距离批次只含一个候选，平均每批约 1.017 个候选。一次更新平均触达约 625 个不同距离对象，四个 case 记录的单次最大值均为 628。当前 `frontier_window=1` 每一步只展开一个候选，下一步需要使用当前得分重排候选队列。在保证搜索语义的前提下，整次更新的同对象访问次数只给出了潜在聚合空间，当前日志还无法确定可同时提交的比例。[协调器候选扩展](../../src/coordinator/update_coordinator.cc#L4018)
+两条路线都有约 98.3% 的距离批次只含一个候选，平均每批约 1.017 个候选。一次更新平均触达约 625 个不同距离对象，四个 case 记录的单次最大值均为 628。当前 `frontier_window=1` 每一步只展开一个候选，下一步需要使用当前得分重排候选队列。在保证搜索语义的前提下，整次更新的同对象访问次数只给出了潜在聚合空间，当前日志还无法确定可同时提交的比例。[协调器候选扩展](../../../src/coordinator/update_coordinator.cc#L4018)
 
 ### 2.3 全局元数据与对象本地元数据
 
-在单协调器、4 个 worker 条件下，四个 case 的全局元数据阶段均约 2.29–2.93 ms，占更新累计耗时 0.075%–0.077%。OSD 路线的 `VecRef` 查询约 162 ms，属于距离计算中对数据对象本地 OMAP 的重复读取。全局元数据写入和对象本地元数据读取分别计时。逐更新 trace 显示，最慢 20 条和其余更新的全局元数据阶段均值之差的绝对值小于 0.19 ms。在这组样本和并发配置下，距离阶段是可见瓶颈。更高并发或多协调器的全局对象竞争需要独立观测。[元数据与对象放置](metadata-management-and-crush-placement-2026-11-23.md)
+在单协调器、4 个 worker 条件下，四个 case 的全局元数据阶段均约 2.29–2.93 ms，占更新累计耗时 0.075%–0.077%。OSD 路线的 `VecRef` 查询约 162 ms，属于距离计算中对数据对象本地 OMAP 的重复读取。全局元数据写入和对象本地元数据读取分别计时。逐更新 trace 显示，最慢 20 条和其余更新的全局元数据阶段均值之差的绝对值小于 0.19 ms。在这组样本和并发配置下，距离阶段是可见瓶颈。更高并发或多协调器的全局对象竞争需要独立观测。[元数据与对象放置](../../reports/metadata-management-and-crush-placement-2026-11-23.md)
 
 ## 3. 尾延迟来自哪里
 
-每个 case 各取延迟最大的 20 条更新，与其余 1,980 条分别计算均值。表中的「距离占额外延迟」等于两组的距离阶段均值之差除以两组的整次更新均值之差。单批耗时先对每条更新求「距离耗时 ÷ 距离批次数」，再在组内取平均。通过对同一 case 的不同更新比较，可以查看尾部更新自身的工作量。[逐更新计时](../../src/coordinator/update_coordinator.cc#L3414)
+每个 case 各取延迟最大的 20 条更新，与其余 1,980 条分别计算均值。表中的「距离占额外延迟」等于两组的距离阶段均值之差除以两组的整次更新均值之差。单批耗时先对每条更新求「距离耗时 ÷ 距离批次数」，再在组内取平均。通过对同一 case 的不同更新比较，可以查看尾部更新自身的工作量。[逐更新计时](../../../src/coordinator/update_coordinator.cc#L3414)
 
-![四个 case 的逐更新距离批次数与端到端延迟](../figures/high-recall-deep100m-bottlenecks/02-tail-distance-batches.png)
+![四个 case 的逐更新距离批次数与端到端延迟](../../figures/high-recall-deep100m-bottlenecks/02-tail-distance-batches.png)
 
 | Case | 平均延迟，其余 → 最慢 20 条 | 平均批次，其余 → 最慢 20 条 | 单批耗时增幅 | 距离占额外延迟 |
 | --- | ---: | ---: | ---: | ---: |
@@ -80,13 +80,13 @@ Compute 在同一对象上先通过原生 RADOS 取候选 `VecRef`，再读向�
 | rep2 Compute | 3.83 → 7.39 s | 4,970 → 9,440 | 2.23% | 94.64% |
 | rep2 OSD/CLS | 2.98 → 5.71 s | 4,963 → 9,525 | 0.42% | 91.38% |
 
-四个 case 的最慢组共 80 条更新，全部插入了 HNSW 第 1 层或更高层。每组第 0 层的平均距离批次数约为 4,808–4,825，第 1 层约为 7,335–7,659，第 2 层约为 8,768–10,074。代码对插入的新节点涉及的每一层向下执行完整的 `SearchLayer`，因此更高层插入通常带来更多距离工作。四个 case 的分组结果均支持这一机制。线程按运行时进度领取更新任务，每个线程独立抽样层数，同轮两条路线约有 12%–13% 的更新在不同层插入，因此路线对比以整轮分布为单位，单条更新层数和搜索路径的因果归因仍需固定轨迹验证。[并行分发与随机种子](../../src/coordinator/update_coordinator.cc#L3635) · [分层搜索](../../src/coordinator/update_coordinator.cc#L4153)
+四个 case 的最慢组共 80 条更新，全部插入了 HNSW 第 1 层或更高层。每组第 0 层的平均距离批次数约为 4,808–4,825，第 1 层约为 7,335–7,659，第 2 层约为 8,768–10,074。代码对插入的新节点涉及的每一层向下执行完整的 `SearchLayer`，因此更高层插入通常带来更多距离工作。四个 case 的分组结果均支持这一机制。线程按运行时进度领取更新任务，每个线程独立抽样层数，同轮两条路线约有 12%–13% 的更新在不同层插入，因此路线对比以整轮分布为单位，单条更新层数和搜索路径的因果归因仍需固定轨迹验证。[并行分发与随机种子](../../../src/coordinator/update_coordinator.cc#L3635) · [分层搜索](../../../src/coordinator/update_coordinator.cc#L4153)
 
 ## 4. 实验周转与导入中断
 
 ### 4.1 导入和验收约占正常 case 的九成时间
 
-![四个正式 case 的导入、更新、质量查询、全量 checker 和构图等待耗时](../figures/high-recall-deep100m-bottlenecks/03-case-wall-time.png)
+![四个正式 case 的导入、更新、质量查询、全量 checker 和构图等待耗时](../../figures/high-recall-deep100m-bottlenecks/03-case-wall-time.png)
 
 | Case | 冻结图导入 | 2,000 次更新 | 1,000 条质量查询 | 全量 checker | 从 case 开始到完成 |
 | --- | ---: | ---: | ---: | ---: | ---: |

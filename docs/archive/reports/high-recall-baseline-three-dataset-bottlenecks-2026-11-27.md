@@ -65,7 +65,7 @@ CAS label，最后标旧节点 stale。两路共享这套更新语义。
 
 ## 2. 更新延迟、吞吐与 P99
 
-![图 1：三数据集配对性能](../figures/high-recall-baseline-three-datasets/01-paired-performance.png)
+![图 1：三数据集配对性能](../../figures/high-recall-baseline-three-datasets/01-paired-performance.png)
 
 下表均为三轮 case 指标的算术平均，± 后为均值的 95% Student-t CI 半宽
 （n=3，df=2），用于描述三轮均值估计的不确定性。
@@ -94,7 +94,7 @@ CAS label，最后标旧节点 stale。两路共享这套更新语义。
 
 ## 3. 在线更新的阶段组成
 
-![图 2：完整更新与 OSD 距离阶段](../figures/high-recall-baseline-three-datasets/02-stage-costs.png)
+![图 2：完整更新与 OSD 距离阶段](../../figures/high-recall-baseline-three-datasets/02-stage-costs.png)
 
 每条路线把三轮阶段秒数相加，再除成功更新数。完整累计更新时间使用顶层
 `complete_update_seconds`，并把新增的 label CAS、label 锁等待和完整残差一起
@@ -168,7 +168,7 @@ RADOS 读取 reservation，计入相应 raw 操作记录。
 同一更新会执行数千批距离请求，对象本地 VectorRef 因而反复读取，累计 66.53–161.93 ms。
 它比单次全局元数据协议更值得在当前距离链上细分。现有零冲突与低全局
 耗时覆盖单 Coordinator、4 worker。更高并发或多进程下的热点、恢复和事务性质
-需要独立验证。位置与协议详见[元数据管理报告](metadata-management-and-crush-placement-2026-11-23.md)。
+需要独立验证。位置与协议详见[元数据管理报告](../../reports/metadata-management-and-crush-placement-2026-11-23.md)。
 
 ## 5. 调用粒度与重复对象访问
 
@@ -211,7 +211,7 @@ query 乘约 5,005 批约为 1.92 MB/update，GIST 为 15.23 MB，SIFT 为 0.64 
 
 ## 6. 尾延迟中的距离工作量与单批耗时
 
-![图 3：各数据集逐轮 P99](../figures/high-recall-baseline-three-datasets/03-p99-repetitions.png)
+![图 3：各数据集逐轮 P99](../../figures/high-recall-baseline-three-datasets/03-p99-repetitions.png)
 
 | 数据集 / 重复 | Compute P99 ms | OSD P99 ms | OSD 变化 |
 | --- | ---: | ---: | ---: |
@@ -317,7 +317,7 @@ reset/准入阶段，没有出现在保留的正式计时 update 中。
 | 扩展并发和恢复能力 | 现有证据覆盖单进程 4 worker，未发生冲突 | 先建立持久更新意图与恢复。更高并发下单独观察 global meta 竞争，再评估修改型跨更新批处理 |
 
 以前阶段 3 的负面结论与阶段 5A/6 的尾延迟限制仍然有效。frontier、AIMD 和
-修改型微批等候选方案，应在本批同步路径之外分别完成质量与性能门禁。[优化实施方案](../optimization-implementation-plan.md)
+修改型微批等候选方案，应在本批同步路径之外分别完成质量与性能门禁。[优化实施方案](../../optimization-implementation-plan.md)
 
 ## 9. 复核方法、工件与限制
 
@@ -341,9 +341,9 @@ reset/准入阶段，没有出现在保留的正式计时 update 中。
   状态不代表整理本文时的实时集群状态。
 
 图表另存同名 SVG，便于复用。
-[图 1](../figures/high-recall-baseline-three-datasets/01-paired-performance.svg)、
-[图 2](../figures/high-recall-baseline-three-datasets/02-stage-costs.svg)、
-[图 3](../figures/high-recall-baseline-three-datasets/03-p99-repetitions.svg)。
+[图 1](../../figures/high-recall-baseline-three-datasets/01-paired-performance.svg)、
+[图 2](../../figures/high-recall-baseline-three-datasets/02-stage-costs.svg)、
+[图 3](../../figures/high-recall-baseline-three-datasets/03-p99-repetitions.svg)。
 
 解释范围限于本批已通过的三数据集、每数据集三个独立基础图、四 OSD 单副本布局、单
 Coordinator 和固定更新/查询量。初始本地 HNSW 筛选与更新后远端 active-label 查询

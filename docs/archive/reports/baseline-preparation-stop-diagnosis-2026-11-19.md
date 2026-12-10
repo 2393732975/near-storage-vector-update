@@ -19,10 +19,10 @@
 | 08:05:14.766 | 重置命令完成，退出码为 0 |
 | 08:05:15.872 | 重置后的健康检查发现告警扩展至 osd.1，任务停止 |
 
-[事件保护逻辑](../../scripts/baseline_cluster_guard.py) 从健康详情提取受影响 OSD，
+[事件保护逻辑](../../../scripts/baseline_cluster_guard.py) 从健康详情提取受影响 OSD，
 仅接受已诊断的 `{2}`；新增 osd.1 后抛出
 `slow-operation warning expanded beyond diagnosed osd.2`。
-[准备任务](../../scripts/run-high-recall-preparation.py) 的 `reset()` 在重置后立即
+[准备任务](../../../scripts/run-high-recall-preparation.py) 的 `reset()` 在重置后立即
 执行健康检查；`import_case()` 只有在它返回后才启动 importer。
 
 因此，这次只完成了池重置，**没有启动实际 Deep 导入**，也没有新增 Deep import、

@@ -17,6 +17,8 @@
 
 GIST1M 已完成 METIS 的离线回放、Ceph 布局对照及两级聚合组合组。组合组相对原始 OSD/CLS baseline 的平均更新延迟下降 53.53%，P99 下降 37.65%，属于同图跨批次比较。Deep100M 已完成高召回二级聚合五组诊断，异步派发出现 P99 回退，零等待合批抵消了一部分开销。[GIST1M 组合实验](docs/reports/metis-gist1m-layout-evaluation-2026-11-30.md) · [Deep100M 二级聚合诊断](docs/reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md)
 
+四数据集六组优化对照当前已验收 11/24 组。Text2Image10M 完成五组，METIS 两级全开组正在运行，之后依次执行 SIFT100M、Deep100M。[六组对照与最新结果](docs/reports/four-dataset-six-arm-status-2026-12-10.md)
+
 ## 目录结构
 
 ```text
@@ -66,7 +68,9 @@ CEPH_USE_SUDO=true EXPECTED_CEPH_FSID="$(sudo -n ceph fsid)" scripts/cleanup-exp
 
 一次性清理旧实验遗留的 `ghnsw_*` 池时，额外添加 `--include-legacy-ghnsw`。脚本只删除精确白名单中的实验池，且仅在全部 OSD 为 `up/in`、全部 PG 为 `active+clean` 时执行；清理后会再次等待并检查集群。BlueStore 空间回收是异步的，已有 slow-op 告警可能在统计窗口结束前继续显示，其他健康告警也不会被脚本静默或屏蔽。清理成功但整体健康状态仍非 `HEALTH_OK` 时，脚本返回状态码 3 并打印剩余告警。
 
-当前正式配置、两批基线工件及下一轮实验入口见[实验手册](docs/experiment-runbook.md#当前正式基线与下一轮实验)。
+当前配置、冻结基线工件与六组优化实验见[实验手册](docs/experiment-runbook.md#当前正式基线与下一轮实验)。
+
+## 历史实验复现
 
 历史 PPT 的复现脚本 `scripts/run-ppt-baselines.sh` 默认运行 `osd compute` 两条路径和全部四个数据集。
 使用空格分隔的 `MODES` 与 `DATASETS` 可以只运行指定子集，例如：
@@ -94,9 +98,9 @@ MODES=osd DATASETS="gist1m text2image10m deep100m sift100m" \
 
 每次实验至少记录：Git commit、CLS 二进制哈希、Ceph 版本、数据集参数、并发度、pool size/PG 数量以及实际 `ceph pg map` 落点。当前 `size=1` 的池仅用于隔离研究开销，不具备生产级数据冗余。
 
-文档入口见 [docs/README.md](docs/README.md)。核心内容包括
-[源码阅读指南](docs/source-reading-guide.md)、
-[优化实施方案](docs/optimization-implementation-plan.md)、
-[阶段 0 正确性与观测基线](docs/correctness-observability-baseline.md)、
-[阶段耗时与数据移动打点](docs/stage-profiling.md)和
-[阶段 0 集群验收报告](docs/reports/phase0-validation-report-2026-09-22.md)。
+## 文档入口
+
+[项目交接](AGENTS.md)汇总项目目标、术语、源码和后台状态。[文档索引](docs/README.md)
+提供现行报告与复现实验入口。[历史归档](docs/archive/README.md)收录较早的实验和已结项
+方案。[实验数据索引](docs/experiment-evidence.md)定位各阶段的原始指标、查询结果、
+运行清单和冻结图。

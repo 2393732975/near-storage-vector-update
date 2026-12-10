@@ -3,15 +3,15 @@
 ## 1. 修订依据与核心判断
 
 本方案依据开题答辩 PPT 第 14–18 页的三层设计，并以
-[2026-09-30 Strict Raw-RADOS/OSD A/B 报告](../reports/phase1-strict-raw-vs-osd-report-2026-09-30.md)
+[2026-09-30 Strict Raw-RADOS/OSD A/B 报告](reports/phase1-strict-raw-vs-osd-report-2026-09-30.md)
 冻结 C0/B0 性能基线，以
-[阶段 2 OSD 全量回归报告](../reports/phase2-osd-full-regression-report-2026-10-10.md)
+[阶段 2 OSD 全量回归报告](reports/phase2-osd-full-regression-report-2026-10-10.md)
 记录当前 M2 实现状态；PPT 背景数据搬运结论由
-[Compute-node 背景实验报告](../reports/compute-background-report-2026-09-23.md)
+[Compute-node 背景实验报告](reports/compute-background-report-2026-09-23.md)
 补充。阶段 5A 的可行性、并发消融与最终固定轨迹门禁分别见
-[只读执行器可行性与重复验证报告](../reports/phase5a-read-executor-feasibility-report-2026-10-12.md)、
-[并发度消融报告](../reports/phase5a-concurrency-ablation-report-2026-10-13.md)和
-[固定轨迹质量与性能门禁报告](../reports/phase5a-fixed-trace-validation-report-2026-10-15.md)；
+[只读执行器可行性与重复验证报告](reports/phase5a-read-executor-feasibility-report-2026-10-12.md)、
+[并发度消融报告](reports/phase5a-concurrency-ablation-report-2026-10-13.md)和
+[固定轨迹质量与性能门禁报告](reports/phase5a-fixed-trace-validation-report-2026-10-15.md)；
 最终四数据集结果见
 [阶段 5A 四数据集正式 A/B 报告](../reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md)。
 旧的混合 compute/CLS 结果只用于历史追溯，不参与目标设定。
@@ -351,7 +351,7 @@ slack=0.25 的邻接读取从 58.64 增到 64.88 calls/update；slack=1.00 增�
 数据集正式实验，也不放宽门禁。`FRONTIER_ADAPTIVE` 保持默认关闭，代码与指标仅
 作为诊断基础。性能主线下一步提前评估阶段 5 的异步/跨 update 只读微批；若仍受
 对象扇出限制，再进入阶段 7 的图感知有界布局。完整证据见
-[阶段 3 Frontier 聚合可行性报告](../reports/phase3-frontier-feasibility-report-2026-10-10.md)。
+[阶段 3 Frontier 聚合可行性报告](reports/phase3-frontier-feasibility-report-2026-10-10.md)。
 
 ### 6.5 可选的同对象融合
 
@@ -453,7 +453,7 @@ RPC 大于 0；然后在同一提交上对 M2 控制组和 50/100/250/500 μs �
 重复和可复现调度复核，不能直接归因为算法退化，也不能忽略门禁。默认开关继续
 关闭。下一步先做 250 μs 至少三次重复，再扫描执行器线程 `1/2/5/10` 和更新并发
 度 `1/2/4/8`；通过后才运行四数据集正式实验。完整证据见
-[阶段 5A 只读执行器可行性与重复验证报告](../reports/phase5a-read-executor-feasibility-report-2026-10-12.md)。
+[阶段 5A 只读执行器可行性与重复验证报告](reports/phase5a-read-executor-feasibility-report-2026-10-12.md)。
 
 ### 8.5 阶段 5A 三轮重复结论与下一门禁（2026-10-12）
 
@@ -492,7 +492,7 @@ Stage 5A 的有效机制是对象级异步并发，微批只是随负载增加�
 顺序共同影响的可能性较高，但本轮仍按预设门禁记为质量失败。四数据集正式 A/B
 前新增固定 update 数、固定目标序列和可复现提交轨迹门禁；至少用并发度 1 验证
 确定性语义，再用并发度 4 做多次性能/质量复核。完整证据见
-[阶段 5A 并发度消融报告](../reports/phase5a-concurrency-ablation-report-2026-10-13.md)。
+[阶段 5A 并发度消融报告](reports/phase5a-concurrency-ablation-report-2026-10-13.md)。
 
 参数决策冻结为候选 `wait=250 μs`、`executor_threads=5`、正式性能并发度 4；
 并发度 8 排除。默认开关继续关闭，直至固定轨迹质量门禁和四数据集正式 A/B
@@ -516,7 +516,7 @@ Stage 5A 报告中提前宣称实现。
 正式并行度 4；默认开关保持关闭，并进入四数据集三次正式 A/B。正式 runner 在
 每个 dataset/repetition 内让控制组和优化组复用同一 HNSW cache，并交替运行
 顺序。完整证据见
-[固定轨迹质量与性能门禁报告](../reports/phase5a-fixed-trace-validation-report-2026-10-15.md)。
+[固定轨迹质量与性能门禁报告](reports/phase5a-fixed-trace-validation-report-2026-10-15.md)。
 
 ### 8.8 阶段 5A 四数据集正式门禁结论（2026-10-27）
 
@@ -584,7 +584,7 @@ roundtrip/queue P95 相对 uncapped 只下降 0.71% 和 3.23%，没有达到 20%
 门槛。`cap=2` 只限制 6 个子请求，`cap=4` 从未触发，二者差异视为运行波动。
 在复用冻结 cache 增加 uncapped/cap=1 交替重复并补充逐 update 尾部关联前，暂缓
 AIMD。完整证据见
-[阶段 6 固定上限扫描报告](../reports/phase6-deep100m-inflight-scan-report-2026-11-12.md)。
+[阶段 6 固定上限扫描报告](reports/phase6-deep100m-inflight-scan-report-2026-11-12.md)。
 
 OSD 映射不可得或 CRUSH 变化时，以 target object 为控制粒度，不使用陈旧 OSD ID
 强制路由。只读副本执行作为独立消融，优先使用 Ceph 原生 replica-read 能力；

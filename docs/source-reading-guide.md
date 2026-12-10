@@ -8,7 +8,7 @@
 这份指南面向希望理解、调试和继续开发项目的读者。阅读范围包括 `include/nsvu/`
 三个公共头文件、`src/` 五个 C++ 实现文件、现有测试、Makefile 和主要实验脚本。
 Ceph 与 hnswlib 是外部依赖，本文解释本仓库怎样调用它们，不替代这两个项目本身的
-源码手册。当前性能与能力问题另见[项目问题评估报告](reports/project-issues-assessment-2026-11-12.md)。
+源码手册。现行研究问题与进度见[项目交接](../AGENTS.md)。较早的能力评估保存在[历史问题报告](archive/reports/project-issues-assessment-2026-11-12.md)。
 
 ## 目录
 

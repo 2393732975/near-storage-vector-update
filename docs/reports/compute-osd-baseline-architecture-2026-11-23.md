@@ -4,7 +4,7 @@
 
 ## 1. 当前 baseline 的定义与配置
 
-本报告以高召回正式重测使用的源码提交 `f38821d` 为基准。Compute 延续阶段 1 的严格原生 RADOS 定义，运行时禁止调用项目 CLS。OSD baseline 延续阶段 2 的同步执行方式，使用统一对象路由和 CLS 协议信封。阶段 3 的多节点 frontier 聚合、阶段 5A 的异步执行器与跨更新微批、阶段 6 的 per-target inflight 限流均关闭。阶段 4 的全局元数据拆分与 Saga 是后续设计。 [基线定义](../optimization-implementation-plan.md#1-修订依据与核心判断) · [阶段 2 验收](phase2-protocol-routing-validation-2026-09-30.md#结论) · [Compute 路线门禁](../../src/coordinator/update_coordinator.cc#L988)
+本报告以高召回正式重测使用的源码提交 `f38821d` 为基准。Compute 延续阶段 1 的严格原生 RADOS 定义，运行时禁止调用项目 CLS。OSD baseline 延续阶段 2 的同步执行方式，使用统一对象路由和 CLS 协议信封。阶段 3 的多节点 frontier 聚合、阶段 5A 的异步执行器与跨更新微批、阶段 6 的 per-target inflight 限流均关闭。阶段 4 的全局元数据拆分与 Saga 是后续设计。 [基线定义](../optimization-implementation-plan.md#1-修订依据与核心判断) · [阶段 2 验收](../archive/reports/phase2-protocol-routing-validation-2026-09-30.md#结论) · [Compute 路线门禁](../../src/coordinator/update_coordinator.cc#L988)
 
 | 正式重测项 | 两路共用的设置 |
 |---|---|
@@ -15,7 +15,7 @@
 | Ceph | OSD 运行 Quincy `17.2.8`。四个 owner 池分别落到 `osd.0/2/3/4`，全局元数据池落到 `osd.0`。各实验池单副本、单 PG。 |
 | 配对控制 | 同一轮加载同一份冻结图 cache，以相同布局各自导入到新建池。计划按 Compute→OSD、OSD→Compute、Compute→OSD 运行三轮。 |
 
-上述是本轮 `manifest.json` 和 `case.json` 的参数。历史阶段 2 报告采用当时的实验设置。配对共享初始图和更新任务，4 个 worker 的执行交错仍可改变新 ID 的分配顺序、采样层级及后续候选访问量。 [高召回实验设计](../high-recall-baseline-execution-plan-2026-11-17.md#62-主正式批次固定更新数) · [四 OSD 布局](metadata-management-and-crush-placement-2026-11-23.md#deep100m-的实际对象映射) · [worker 调度](../../src/coordinator/update_coordinator.cc#L3593)
+上述是本轮 `manifest.json` 和 `case.json` 的参数。历史阶段 2 报告采用当时的实验设置。配对共享初始图和更新任务，4 个 worker 的执行交错仍可改变新 ID 的分配顺序、采样层级及后续候选访问量。 [高召回实验设计](../archive/high-recall-baseline-execution-plan-2026-11-17.md#62-主正式批次固定更新数) · [四 OSD 布局](metadata-management-and-crush-placement-2026-11-23.md#deep100m-的实际对象映射) · [worker 调度](../../src/coordinator/update_coordinator.cc#L3593)
 
 ## 2. 两条路线共用的模块
 
@@ -96,7 +96,7 @@ flowchart LR
 
 1. **计时更新。** 基础图导入完成后，Coordinator 以 `--mode update` 加载固定更新文件，再执行覆盖更新。记录 `update.json` 和逐条 `updates.jsonl`，验收更新数、成功状态、trace 中的负载身份、RADOS 重试、label 冲突和实际路线。Compute 要求 CLS 调用为 0，OSD 要求存在 CLS 调用。平均延迟来自逐条更新，吞吐为成功更新数除以并行更新窗口的墙钟时间。阶段数据按 worker 累计再除以成功更新数。独立的导入、终态查询和 checker 各自计量。 [更新入口与计时边界](../../src/coordinator/update_coordinator.cc#L3567) · [指标定义](../stage-profiling.md#完整更新主阶段)
 2. **生成终态真值。** 使用成功更新轨迹重建每个业务 label 的活动向量，以独立验证查询重新计算参考 Top-10。先剔除已替换的基础 label，重新比较保留的基础候选和所有替换向量。若原真值前缀不足以确定 Top-K，脚本回退到完整活动集合的扫描。 [轨迹校验](../../scripts/baseline-quality.py#L384) · [终态 GT 合并与回退](../../scripts/baseline-quality.py#L442)
-3. **只读搜索与 Recall。** `--mode query` 遍历更新后的图，结果要求节点为 active 且 `label` 当前确实指向它，再按距离返回至多 10 个去重的外部 label。Recall@10 用命中数除以 `查询数 × 10`。两路各要求终态 Recall@10 至少 90%，配对还检查查询与 GT 身份及召回差值，阈值为 0.5 个百分点。本轮可得的初始 Recall 来自冻结图的本地 hnswlib 筛选，终态 Recall 则来自远端只读查询。 [查询输出过滤](../../include/nsvu/baseline_observation.hpp#L20) · [召回计算](../../scripts/baseline-quality.py#L233) · [验收设计](../high-recall-baseline-execution-plan-2026-11-17.md#3-90-召回率如何定义和验收)
+3. **只读搜索与 Recall。** `--mode query` 遍历更新后的图，结果要求节点为 active 且 `label` 当前确实指向它，再按距离返回至多 10 个去重的外部 label。Recall@10 用命中数除以 `查询数 × 10`。两路各要求终态 Recall@10 至少 90%，配对还检查查询与 GT 身份及召回差值，阈值为 0.5 个百分点。本轮可得的初始 Recall 来自冻结图的本地 hnswlib 筛选，终态 Recall 则来自远端只读查询。 [查询输出过滤](../../include/nsvu/baseline_observation.hpp#L20) · [召回计算](../../scripts/baseline-quality.py#L233) · [验收设计](../archive/high-recall-baseline-execution-plan-2026-11-17.md#3-90-召回率如何定义和验收)
 4. **检查索引。** `nsvu-index-checker` 扫描节点的路由、向量引用和正文区间、邻接层级、度限制、重复或异常边、活动 label 指向、全局计数与入口点。语义检查抽样 256 个基础节点，比较第 0 层图边与确定性对照点的距离，要求真实图边更近的比例至少为 60%。正式 runner 要求 `pass`、零 error、零 warning。 [节点及邻接检查](../../src/tools/index_checker.cc#L303) · [label 检查](../../src/tools/index_checker.cc#L427) · [语义抽样](../../src/tools/index_checker.cc#L481) · [全局核对](../../src/tools/index_checker.cc#L688)
 
 ## 6. Deep100M 首轮配对所显示的实际差异
@@ -119,6 +119,6 @@ flowchart LR
 
 - **Compute 的主要开销在取向量。** 距离阶段平均 `3,576.40 ms`，其中获取候选的 RPC 计时平均 `3,569.98 ms`，Coordinator 端实际算距约 `5.12 ms`。 [Compute 计时边界](../../src/coordinator/update_coordinator.cc#L1270)
 - **OSD 仍要处理大量细粒度的对象访问。** 距离阶段占平均更新延迟约 `90.7%`。该阶段平均约 `1,674.49 ms` 是客户端往返扣除 CLS 时间后的剩余，约 `849.23 ms` 是向量正文读取、`161.19 ms` 是引用读取、`2.16 ms` 是算距。往返剩余混合网络、队列及其他客户端和服务端开销。约 `98.3%` 的距离批次只有一个候选，查询向量仍随每批下发，该轮累计约 `3.84 GB` 的逻辑查询向量字节。 [距离拆分定义](../stage-profiling.md#距离阶段内部拆分) · [OSD 距离计时](../../src/cls/hnsw_cls.cc#L524)
-- **当前两路都集中写全局对象，但实测阶段代价小于 `3 ms/更新`。** 本轮记录的 OSD `2,000` 次原生调用来自预留结果读回。阶段 0 已将旧客户端版本 CAS 的预留和收尾改为对象内操作，历史 45 秒超时曾显著抬高旧计时。阶段 4 拟进一步减少普通插入触碰全局头的次数并补足恢复能力。 [阶段 0 修复证据](phase0-validation-report-2026-09-22.md#故障发现与修正) · [阶段 4 设计](../optimization-implementation-plan.md#7-阶段-4可恢复更新与可扩展元数据)
+- **当前两路都集中写全局对象，但实测阶段代价小于 `3 ms/更新`。** 本轮记录的 OSD `2,000` 次原生调用来自预留结果读回。阶段 0 已将旧客户端版本 CAS 的预留和收尾改为对象内操作，历史 45 秒超时曾显著抬高旧计时。阶段 4 拟进一步减少普通插入触碰全局头的次数并补足恢复能力。 [阶段 0 修复证据](../archive/reports/phase0-validation-report-2026-09-22.md#故障发现与修正) · [阶段 4 设计](../optimization-implementation-plan.md#7-阶段-4可恢复更新与可扩展元数据)
 
 数据出自本机 `results/high-recall-formal-20261122T135707Z/` 中的 `manifest.json` 与 `pilot/cases/deep100m/rep-1/{compute,osd}/`。各模块可分别查阅 `case.json`、`update.json`、`updates.jsonl`、`final-score.json` 和 `checker.json`。正式配置保存了逐更新轨迹，关闭详细 RPC 抽样。应用字节计数描述向量及操作负载，端到端链路字节需要单独的网络观测。

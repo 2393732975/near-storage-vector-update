@@ -1,8 +1,7 @@
 # 实验复现与数据准备手册
 
-本文是本仓库实验的统一运行入口。所有命令都从仓库根目录执行；数据集、Ceph
-keyring、日志和原始结果只保存在本机，不提交 Git。实验脚本会删除并重建
-`nsvu_*` 池，同一集群任何时刻只能运行一个 runner。
+本文的命令从仓库根目录执行。实验原始工件及本机数据路径见[实验数据索引](experiment-evidence.md)。
+同期只运行一个写入 Ceph 的实验 runner。池初始化、清理及 CLS 部署遵循仓库的实验授权。
 
 ## 当前正式基线与下一轮实验
 
@@ -27,13 +26,39 @@ worker，固定 `frontier_window=1`，关闭自适应 frontier、跨更新微批
 90%，同轮绝对差不超过 0.5 个百分点。统一参数批次里 Text2Image10M 的旧配置 case
 用于诊断，正式 Text2Image10M 对照取重测目录。
 
-GIST1M 已完成取模与 METIS 的同步 OSD-only 布局对照。Deep100M 已完成高召回
-二级聚合五组诊断，结果在本机 `results/deep100m-aggregation-20261207T055223Z-ARrd1bfb/`。
-复核 `manifest.json` 和 `summary.json`，并到 `cases/rep-1/` 查阅每组性能与质量记录。
-[二级聚合实验报告](reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md#deep100m-高召回五组诊断) · [优化实施方案](optimization-implementation-plan.md)
+此批 OSD/CLS 的冻结版本采用同步、同一步按对象分组。异步派发和跨更新微批关闭。
+当前优化矩阵的同步 OSD/CLS 控制另用取模、两级关闭的配置。
 
-下文 PPT runner 与阶段 0/1/5A/6 命令用于追溯历史实验。当前高召回基线以本节
-两批冻结工件为准。采用四 OSD 布局前，按运行清单核对实际 OSD、PG 健康和映射。
+### 当前取模与 METIS 六组对照
+
+四个数据集各跑取模与 METIS 两种布局，每种布局各跑两级关闭、仅开一级、两级全开三组。
+使用上表高召回参数，统一固定 `frontier_window=1`，关闭自适应 frontier 和 per-target
+inflight 上限。一级聚合通过 `--distance-object-batch` 启用，将同一步同一对象的候选
+合成一次 CLS 距离调用。`--distance-microbatch` 启用双级路径，异步调度就绪对象请求，
+并合并发往同一物理对象的就绪子请求。计时更新使用 4 个 worker，二级组的等待窗口为
+250 μs、执行线程数为 5、每次调用最多 32 个子请求。共同分母为取模、两级关闭。
+终态验证查询串行执行，固定启用一级聚合。
+
+2026-12-10 12:02 UTC，GIST1M 完成 6/6，Text2Image10M 完成 5/6，最后一组正在重新导入
+原冻结图。队列随后依次检查容量并启动 SIFT100M 和 Deep100M。Deep100M 已单独完成
+高召回五组机制诊断，可用其 `summary.json` 和逐组工件复核异步、合批及等待窗口。
+[六组对照进度与工件](reports/four-dataset-six-arm-status-2026-12-10.md) · [Deep100M 五组诊断](reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md#deep100m-高召回五组诊断)
+
+查看当前本机作业可用以下只读命令。`status.json` 的 `completed` 只计入更新、终态 Recall
+和 checker 都完成的组。已有结果见 `summary.json`，每组另留 `update.json`、`updates.jsonl`、
+`final-score.json` 和 `checker.json`。发生中断时按清单中的 `storage_protocol` 从同一初始图
+重新导入或恢复后重跑该组的完整计时负载，已通过的组继续计入汇总。
+
+```bash
+tmux list-sessions
+cat results/text2image10m-six-arm-resume-20261210T115147Z/status.json
+cat results/six-arm-queue-20261210T115203Z-yz1kujHH/status.json
+```
+
+Text2Image10M 本轮使用 `reimport`。只在 PG 均为 `active+clean` 时计时。第六组的恢复
+runner 对巡检引起的中断会等待 PG 恢复后重导入并重新计时，最多自动重试两次。
+容量判断按四个 OSD 中最少的 nearfull 余量。后续队列使用 `auto` 选择快照恢复或重导入，
+实际方式见各自的 `manifest.json`。快照复用的要求见[快照恢复](#用-rados-快照恢复实验索引)。
 
 ### METIS 对象布局
 
@@ -63,11 +88,15 @@ python3 scripts/evaluate-metis-layout.py --vertices 1000000 --owners 4 \
 和 `query`、checker 都传 `--placement-layout "$layout_run/partition/layout.tsv"`，
 参数 `--owners 4 --points-per-object 16000` 一致，对照组使用默认取模。导入命令使用
 `--index-cache-mode load`。核对导入、查询、更新和 checker 记录的 `placement_layout_identity`，
-验收继续使用终态有效标签 GT。 GIST1M 的布局对照在两组均关闭距离聚合时运行，
-更新和查询的 `distance_object_batch` 应均为 `false`，每个距离批次只有一个候选。
-`--distance-object-batch` 单独启用第一层，`--distance-microbatch` 同时启用两层。线上实验池初始化遵守仓库的实验授权。 [GIST1M 离线结果](reports/metis-gist1m-layout-evaluation-2026-11-30.md)
+验收使用终态有效标签 GT。六组矩阵中的两级关闭组更新指标 `distance_object_batch`
+和 `distance_microbatch` 均为 `false`，距离调用按候选产生。终态查询统一启用一级
+聚合以减少验收耗时，查询只用于评估 Recall。线上实验池初始化遵守仓库的实验授权。
+[GIST1M 回放与线上六组对照](reports/metis-gist1m-layout-evaluation-2026-11-30.md)
 
 ## 1. 实验与入口对应关系
+
+本节后保留历史 PPT runner 和阶段 0、1、5A、6 的复现命令。当前基线参数、对照口径
+和运行入口以上文为准。采用四 OSD 布局前，按该次 manifest 核对 OSD、PG 和对象映射。
 
 | 实验 | 目的 | 模式 | 入口 |
 | --- | --- | --- | --- |
@@ -688,7 +717,12 @@ snapshot_args=(
 
 恢复会按对象版本和大小找出变动项，包括只有 OMAP 变动的对象。快照后新增的对象会被移除，快照后删除的对象会被恢复。脚本核对恢复后的对象清单，并将回滚对象的正文和 OMAP 摘要与快照逐一比较。`restore` 输出回滚对象数与耗时。中断时检查点保持 `restoring`，使用原检查点再次执行 `restore`。试验结束后，可用 `drop` 删除该检查点对应的快照。快照依附于原实验池，重建池会丢失快照。
 
-正式 runner 目前按每个 case 重建池和导入。接入快照前，应在单独实验中比较恢复耗时和全量导入耗时，并检查更新、Recall 与索引一致性。Quincy 在对象首次改写时可能为快照复制完整 OMAP，同一快照的首次使用与回滚后的再次使用可能有不同的写入成本。 [Ceph Quincy 池快照](https://docs.ceph.com/en/quincy/rados/operations/pools/#making-a-snapshot-of-a-pool) · [BlueStore 克隆实现](https://github.com/ceph/ceph/blob/v17.2.8/src/os/bluestore/BlueStore.cc#L16792-L16859)
+高召回 Compute/OSD 正式基线每 case 全量导入。样例池已验证快照恢复可复原正文、OMAP、
+全局元数据及对象增删，见本机 `results/snapshot-live-check-20261207/nsvux_snaptest_b639a496f5fa.validation.json`。
+六组矩阵 runner 只有在快照 helper 哈希匹配、恢复校验通过、单 OSD 容量满足保留量时才会
+自动选择快照。容量不足时用全量重导入，状态与收据保留在当次运行目录。Quincy 在对象
+首次改写时可能为快照复制完整 OMAP，需在分析中单列准备或恢复耗时及可能影响计时的
+写入成本。[Ceph Quincy 池快照](https://docs.ceph.com/en/quincy/rados/operations/pools/#making-a-snapshot-of-a-pool) · [BlueStore 克隆实现](https://github.com/ceph/ceph/blob/v17.2.8/src/os/bluestore/BlueStore.cc#L16792-L16859)
 
 ## 10. 实验后清理
 

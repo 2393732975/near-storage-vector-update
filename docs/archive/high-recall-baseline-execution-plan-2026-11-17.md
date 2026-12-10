@@ -8,7 +8,7 @@
 GIST1M 和 SIFT100M 的 18 个 case 通过验收。Text2Image10M 的六个 case 终态
 Recall@10 为 56.18%–56.85%，保留供召回诊断。11 月 27 日至 29 日按新参数
 重新构图并完成 Text2Image10M 的三组配对，六个 case 的终态 Recall@10 为
-96.33%–96.49%，均通过验收。 [正式基线报告](reports/high-recall-baseline-four-dataset-report-2026-11-30.md)
+96.33%–96.49%，均通过验收。 [正式基线报告](../reports/high-recall-baseline-four-dataset-report-2026-11-30.md)
 
 | 正式数据集 | `M` | `efConstruction` | `efUpdate` | `efQuery` | 每 case 更新 / 终态查询 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -24,14 +24,14 @@ Recall@10 为 56.18%–56.85%，保留供召回诊断。11 月 27 日至 29 日�
 和 20,400 条终态查询。两路每轮的终态 Recall@10 均达到 90%，同轮最大召回差为
 0.11 个百分点。全量 checker 零错误、零警告，更新失败及 RADOS 重试均为零。
 初始质量取冻结图的本地筛选结果，终态质量取远端查询与有效标签真值。
-[正式参数与配对规则](reports/high-recall-baseline-four-dataset-report-2026-11-30.md#12-参数和负载)
+[正式参数与配对规则](../reports/high-recall-baseline-four-dataset-report-2026-11-30.md#12-参数和负载)
 
 三数据集正式工件和 Text2Image10M 原配置诊断工件位于
 `results/high-recall-formal-auto-resume-20261126T113624.245041Z/`。Text2Image10M 的
 合格重测位于 `results/text2image10m-retune-20261127T044706Z/formal-paired-run/`。
 后续研究与验收按优化实施方案推进，复现入口与工件检查见实验手册。
-[工件索引](reports/high-recall-baseline-four-dataset-report-2026-11-30.md#7-可复核的结果与比较范围) ·
-[优化实施方案](optimization-implementation-plan.md) · [实验手册](experiment-runbook.md)
+[工件索引](../reports/high-recall-baseline-four-dataset-report-2026-11-30.md#7-可复核的结果与比较范围) ·
+[优化实施方案](../optimization-implementation-plan.md) · [实验手册](../experiment-runbook.md)
 
 > 第 1–14 节记录 2026-11-17 的基线设计、审批范围与恢复经过。文中的五 OSD
 > 初始安排、候选参数、准备任务预算与历史运行命令均以对应时间为准。正式配置和
@@ -101,12 +101,12 @@ Compute 来自阶段 1，OSD 来自阶段 2，属于不同批次，只作历史�
 | 现有 Recall 对比插入前候选 global ID 与原始 base GT | 保留为历史兼容诊断，不用它宣布更新后 active 语料达到 90% |
 | 5A 的 per-target 时延指标只在执行器路径记录 | 为同步 baseline 单独补观测，不能开启 5A 借用指标 |
 
-源码依据：[导入与构图](../src/importer/base_index_importer.cc#L407)、
-[在线插入搜索](../src/coordinator/update_coordinator.cc#L3863)、
-[旧 Recall 计分](../src/coordinator/update_coordinator.cc#L3915)、
-[当前 runner 调用](../scripts/run-phase1-ab.sh#L444)。
+源码依据：[导入与构图](../../src/importer/base_index_importer.cc#L407)、
+[在线插入搜索](../../src/coordinator/update_coordinator.cc#L3863)、
+[旧 Recall 计分](../../src/coordinator/update_coordinator.cc#L3915)、
+[当前 runner 调用](../../scripts/run-phase1-ab.sh#L444)。
 
-还有一项质量限制：[在线邻居选择](../src/coordinator/update_coordinator.cc#L4128)
+还有一项质量限制：[在线邻居选择](../../src/coordinator/update_coordinator.cc#L4128)
 直接截取最近邻，反向边超限时删除旧边，未完整复现 hnswlib 的邻居多样性维护。
 因此提高 M、ef 也可能无法维持更新后 90%；若发生，应报告失败并停止，不能把新的
 图维护算法悄悄加入本次 baseline。
@@ -263,8 +263,8 @@ baseline 比较；这里只用其导入准备阶段的数据判断 cache 实际�
 
 当前写入形态：虽然每个 owner 有缓冲，向量与邻接两段仍由单一循环同步调用
 `write`/`omap_set` 并等待；`--threads` 仅配置本地 OpenMP 构图，不会并行导入五个
-owner。定位见[向量持久化循环](../src/importer/base_index_importer.cc#L487)和
-[邻接持久化循环](../src/importer/base_index_importer.cc#L575)。
+owner。定位见[向量持久化循环](../../src/importer/base_index_importer.cc#L487)和
+[邻接持久化循环](../../src/importer/base_index_importer.cc#L575)。
 实施时先细分数据读取/转换、纯构图、cache 保存/加载、编码 CPU、flush RPC 次数/
 字节/等待、各 owner 完成时间和最终排空时间；并行后以阶段墙钟衡量准备耗时，
 各 worker 的累计 I/O 时间另列，不能相加后冒充总运行时间。
@@ -416,7 +416,7 @@ probe-on 或旧参数同期锚点。若四数据集两路线三重复全做时�
 reservation 的 raw OMAP 操作，当前未完整进入 raw profile，且 meta 计时此前已结束。
 需在不改变存储协议的前提下补调用数、字节、时间和所属 update；同时审计所有
 librados 入口，不把现有 CLS calls 当成完整物理请求总数。
-见[对应读取](../src/coordinator/update_coordinator.cc#L1472)。
+见[对应读取](../../src/coordinator/update_coordinator.cc#L1472)。
 
 ### 7.2 逐 update 尾部关联与采集扰动
 
@@ -744,9 +744,9 @@ python3 scripts/run-high-recall-preparation.py --confirm-reset \
 
 ## 参考依据
 
-- [实验手册](experiment-runbook.md)
-- [阶段与计时口径](stage-profiling.md)
-- [当前优化实施方案及阶段边界](optimization-implementation-plan.md)
+- [实验手册](../experiment-runbook.md)
+- [阶段与计时口径](../stage-profiling.md)
+- [当前优化实施方案及阶段边界](../optimization-implementation-plan.md)
 - [严格 Compute/OSD 历史 A/B](reports/phase1-strict-raw-vs-osd-report-2026-09-30.md)
 - [阶段 2 OSD 主基线](reports/phase2-osd-full-regression-report-2026-10-10.md)
 - [冻结图与固定轨迹的已有方法](reports/phase5a-fixed-trace-validation-report-2026-10-15.md)

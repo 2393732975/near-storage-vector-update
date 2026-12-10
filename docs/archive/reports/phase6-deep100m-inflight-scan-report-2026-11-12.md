@@ -120,7 +120,7 @@ P99 异常。这说明少量受限请求可能影响 update 级关键路径，�
 | 本轮 uncapped（已启用阶段 5A） | 479.486 ms | 1891.027 ms | 8.439/s | 延迟 -3.38%，P99 -51.60%，吞吐 +2.31% |
 
 出处更正（2026-11-16）：第一行原标“阶段 2 M2”，实际数值来自
-[阶段 5A 正式 A/B](phase5a-four-dataset-formal-ab-report-2026-10-27.md) 的同期控制组。
+[阶段 5A 正式 A/B](../../reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md) 的同期控制组。
 [阶段 2 原始 M2](phase2-osd-full-regression-report-2026-10-10.md) 的 Deep100M 数值为
 523.354 ms / 1274.760 ms / 7.667 update/s。实现角色相同，不代表同一批测量；
 本轮 cap 的直接对照是已启用 5A 的 uncapped，不能把增量收益称为相对阶段 2 的总收益。
