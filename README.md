@@ -17,7 +17,7 @@
 
 GIST1M 已完成 METIS 的离线回放、Ceph 布局对照及两级聚合组合组。组合组相对原始 OSD/CLS baseline 的平均更新延迟下降 53.53%，P99 下降 37.65%，属于同图跨批次比较。Deep100M 已完成高召回二级聚合五组诊断，异步派发出现 P99 回退，零等待合批抵消了一部分开销。[GIST1M 组合实验](docs/reports/metis-gist1m-layout-evaluation-2026-11-30.md) · [Deep100M 二级聚合诊断](docs/reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md)
 
-四数据集六组优化对照当前已验收 11/24 组。Text2Image10M 完成五组，METIS 两级全开组正在运行，之后依次执行 SIFT100M、Deep100M。[六组对照与最新结果](docs/reports/four-dataset-six-arm-status-2026-12-10.md)
+四数据集六组优化对照（取模 / METIS × 全关 / 仅一级 / 两级全开）已全部完成验收（**24/24 组**，零失败、全量 checker 零错误零警告）。相对同期取模且两级关闭的 OSD/CLS 基准，METIS 与两级聚合组合将四数据集的平均更新延迟降低 **36.25%–53.53%**、P99 降低 **29.28%–44.90%**、吞吐提高 **56.95%–115.42%**、距离 CLS 调用减少 **69.05%–75.55%**，终态 Recall@10 均保持在 **93.20%–97.06%**，并彻底扭转了大数据集在取模布局下开启二级聚合的 P99 回退。[四数据集六组正式报告](docs/reports/four-dataset-six-arm-evaluation-2026-12-15.md)
 
 ## 目录结构
 

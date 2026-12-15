@@ -39,26 +39,18 @@ inflight 上限。一级聚合通过 `--distance-object-batch` 启用，将同�
 250 μs、执行线程数为 5、每次调用最多 32 个子请求。共同分母为取模、两级关闭。
 终态验证查询串行执行，固定启用一级聚合。
 
-2026-12-10 12:02 UTC，GIST1M 完成 6/6，Text2Image10M 完成 5/6，最后一组正在重新导入
-原冻结图。队列随后依次检查容量并启动 SIFT100M 和 Deep100M。Deep100M 已单独完成
-高召回五组机制诊断，可用其 `summary.json` 和逐组工件复核异步、合批及等待窗口。
-[六组对照进度与工件](reports/four-dataset-six-arm-status-2026-12-10.md) · [Deep100M 五组诊断](reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md#deep100m-高召回五组诊断)
+截至 **2026-12-14 20:43 UTC**，四个数据集全部 **24/24 组均已完成验收**（GIST1M 6/6、Text2Image10M 6/6、SIFT100M 6/6、Deep100M 6/6）。Text2Image10M、SIFT100M 和 Deep100M 均采用 `reimport` 复位协议，并由 `scripts/six_arm_supervisor.py`、`scripts/six_arm_checkpoint.py` 与 `scripts/six_arm_recovery_health.py` 完成断点校验、PG 巡检等待与回收窗口慢告警的合规过期恢复。Deep100M 另保留独立高召回五组机制诊断用于拆分异步、合批及等待窗口。
+[四数据集六组正式报告](reports/four-dataset-six-arm-evaluation-2026-12-15.md) · [Deep100M 五组诊断](reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md#deep100m-高召回五组诊断)
 
-查看当前本机作业可用以下只读命令。`status.json` 的 `completed` 只计入更新、终态 Recall
-和 checker 都完成的组。已有结果见 `summary.json`，每组另留 `update.json`、`updates.jsonl`、
-`final-score.json` 和 `checker.json`。发生中断时按清单中的 `storage_protocol` 从同一初始图
-重新导入或恢复后重跑该组的完整计时负载，已通过的组继续计入汇总。
+复核已结项的四数据集最终结果与监督审计可使用以下只读命令。`status.json` 的 `completed` 只计入更新、终态 Recall 和 checker 都通过的组，每组另留 `update.json`、`updates.jsonl`、`final-score.json` 和 `checker.json`。
 
 ```bash
-tmux list-sessions
-cat results/text2image10m-six-arm-resume-20261210T115147Z/status.json
-cat results/six-arm-queue-20261210T115203Z-yz1kujHH/status.json
+cat results/text2image10m-six-arm-resume-20261210T115147Z/summary.json
+cat results/sift100m-six-arm-supervised-20261212T061136648444Z/summary.json
+cat results/deep100m-six-arm-supervised-20261214T202936492608Z/summary.json
 ```
 
-Text2Image10M 本轮使用 `reimport`。只在 PG 均为 `active+clean` 时计时。第六组的恢复
-runner 对巡检引起的中断会等待 PG 恢复后重导入并重新计时，最多自动重试两次。
-容量判断按四个 OSD 中最少的 nearfull 余量。后续队列使用 `auto` 选择快照恢复或重导入，
-实际方式见各自的 `manifest.json`。快照复用的要求见[快照恢复](#用-rados-快照恢复实验索引)。
+后续如需开展重复实验或从中断断点续跑，只在 PG 均为 `active+clean` 且所有 OSD 无硬件错误时执行；容量判断按四个 OSD 中最少的 nearfull 余量（Deep100M 单次导入门槛 18.5 GiB）。快照复用的要求见[快照恢复](#用-rados-快照恢复实验索引)。
 
 ### METIS 对象布局
 

@@ -22,6 +22,7 @@
 - 固定对象在途上限的 Deep100M 三轮扫描。[阶段 6 Inflight](reports/phase6-deep100m-inflight-scan-report-2026-11-12.md)
 - 汇总阶段 0–2 和后续优化的历史图解。[OSD/CLS 基线与优化图解](reports/osd-cls-baseline-visual-summary-2026-11-16.md)
 - 当时的实施顺序、阶段门槛和问题评估。[旧版优化实施方案](optimization-implementation-plan-2026-11-12.md) · [2026-11-12 项目问题评估](reports/project-issues-assessment-2026-11-12.md)
+- [四数据集六组优化阶段快照（2026-12-10，11/24 组）](reports/four-dataset-six-arm-status-2026-12-10.md)，已被[四数据集六组对照正式报告](../reports/four-dataset-six-arm-evaluation-2026-12-15.md)替代。
 - 阶段 5A 正式 A/B 与后续高召回诊断共享原报告，近期诊断仍用于解释 Deep100M 的二级聚合结果。[阶段 5A 正式 A/B 与诊断](../reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md)
 
 ## 高召回基线的阶段快照

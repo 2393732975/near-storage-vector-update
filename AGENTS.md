@@ -1,6 +1,6 @@
 # 近存储向量更新项目交接
 
-项目为「基于近存储算子卸载的向量高效更新机制」。代码和正式报告以本仓库为准。本页的实验状态更新于 **2026-12-10 UTC**，实际运行状态须读取对应后台进程和结果目录。
+项目为「基于近存储算子卸载的向量高效更新机制」。代码和正式报告以本仓库为准。本页的实验状态更新于 **2026-12-15 UTC**，实际运行状态须读取对应后台进程和结果目录。
 
 ## 项目目标与执行路径
 
@@ -32,16 +32,16 @@
 - **一级聚合**是同一搜索步内的对象内聚合，用 `--distance-object-batch` 开启。把发往同一物理对象的候选装进一次距离请求。
 - **二级聚合**是对象间调度和并发更新间的同目标对象微批，用 `--distance-microbatch` 开启，同时启用一级。不同对象可并行，每次多查询 CLS 调用只服务一个对象。正式组合配置为最多等待 250 μs、5 个执行线程、每批最多 32 个子请求。`--distance-async-only` 用于单独诊断异步派发。
 - **取模布局**用内部 ID 对 owner 数取模，再按 owner 内顺序切 chunk。**METIS 布局**在冻结基础图上按拓扑分区，每个分区对应一个有界 RADOS 对象。导入、更新、查询和 checker 共享 `--placement-layout` 并核对布局指纹。新节点在基础对象后按 owner 轮转，外部 label 分片沿用取模。布局增加同一步候选同对象的机会，一级聚合把这些机会转化为较少的 CLS 调用。
-- **GIST1M 六组已完成。** 同图跨批结果中，METIS 与两级聚合组合相对原始对照平均延迟降低 53.53%、P99 降低 37.65%。仅开一级的三轮同期布局对照中，METIS 减少 59.15% 距离调用。关闭聚合时单改布局的调用量基本持平。
-- **Deep100M 独立五组诊断已完成。** 高召回单轮中，单切换异步派发时 P99 上升 17.23%，开启零等待微批后相对异步多查询逐请求组 P99 回降 3.75%。该诊断与仍排队的 Deep100M 六组布局对照是两批实验。后续用队列驻留、访问轮数、扇出及每批负载复核长尾。[GIST1M 对照](docs/reports/metis-gist1m-layout-evaluation-2026-11-30.md) · [Deep100M 诊断](docs/reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md#deep100m-高召回五组诊断)
+- **四数据集六组优化矩阵（24/24）已全部完成验收。** 相对同期取模、两级关基准，METIS + 两级聚合将平均更新延迟降低 **36.25%–53.53%**、P99 降低 **29.28%–44.90%**、吞吐提高 **56.95%–115.42%**、距离 CLS 调用减少 **69.05%–75.55%**，终态 Recall@10 均保持 **93.20%–97.06%**（同数据集六组内最大差 ≤ 0.16 pp），24 组 checker 均为零错误、零警告。
+- **布局与二级聚合存在关键交互效应。** 在 Text2Image10M、SIFT100M 和 Deep100M 上，取模布局开启二级聚合相对仅一级使 P99 回退 **+2.74% 至 +12.40%**（与 12-07 Deep100M 五组诊断中异步排队放大的机制一致）；而在 METIS 布局下，执行器平均排队时长下降 **51.2%–67.3%**，二级聚合在全部四个数据集上进一步将平均延迟降低 **6.97%–13.76%**、P99 降低 **6.89%–18.00%**。[四数据集六组正式报告](docs/reports/four-dataset-six-arm-evaluation-2026-12-15.md) · [GIST1M 对照](docs/reports/metis-gist1m-layout-evaluation-2026-11-30.md) · [Deep100M 诊断](docs/reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md#deep100m-高召回五组诊断)
 
 ## 本轮进度与接手方式
 
-2026-12-10 UTC 记录为 **11/24 组**。GIST1M 6/6，Text2Image10M 5/6，第六组 METIS 两级全开已从冻结图恢复。SIFT100M 与 Deep100M 各 0/6，队列按此顺序运行。Text2Image10M 已完成的仅一级对照中，METIS 相对取模的平均更新延迟 16.24 → 9.43 s，P99 29.52 → 19.52 s，终态 Recall@10 96.33%。
+2026-12-15 UTC 记录：**24/24 组已全部结项验收**（GIST1M 6/6、Text2Image10M 6/6、SIFT100M 6/6、Deep100M 6/6），后台无运行中的实验进程，Ceph 集群已恢复 `135/135 active+clean`、`bluestore_slow_ops_warn_lifetime = 86400`，无残留 `BLUESTORE_SLOW_OP_ALERT`。
 
-- 本机运行目录 `results/text2image10m-six-arm-resume-20261210T115147Z/`，队列目录 `results/six-arm-queue-20261210T115203Z-yz1kujHH/`。读各自的 `status.json`、进程、`summary.json` 和 case 进度，辨别已验收、执行中和中断。恢复会建立新目录，旧的 latest 标记可能滞后。
-- Text2Image10M 采用重新导入协议。巡检打断计时更新后，保留已验收组，从冻结图完整重跑中断组。当前恢复脚本对仅有巡检的 PG 状态变动最多自动重试两次。在其他数据集启动前重新做容量检查。RADOS 快照已通过小规模回滚验证，只有快照资格和每 OSD 空间均满足才进入快照路径。冻结图提供相同逻辑索引输入，RADOS 快照恢复已导入的对象数据与 OMAP。
-- 收齐六组后，在相同图和输入下分别评估布局、一级聚合、二级聚合及交互作用。优先比较平均更新延迟、P99、吞吐、每次更新的距离 CLS 调用及每次调用的候选数。查清 Deep100M 长尾适用条件，再验证持续查询下的新版本可见时间与查询 P99。[六组状态与结果](docs/reports/four-dataset-six-arm-status-2026-12-10.md) · [实施方案](docs/optimization-implementation-plan.md)
+- 四个数据集的最终归集目录分别为：GIST1M（见 [GIST1M 专项报告](docs/reports/metis-gist1m-layout-evaluation-2026-11-30.md#原始工件)）、Text2Image10M（`results/text2image10m-six-arm-resume-20261210T115147Z/`）、SIFT100M（`results/sift100m-six-arm-supervised-20261212T061136648444Z/`）、Deep100M（`results/deep100m-six-arm-supervised-20261214T202936492608Z/`）。各目录均含校验通过的 `summary.json`、`manifest.json` 与 `status.json`（`state: "completed"`）。
+- Text2Image10M、SIFT100M 与 Deep100M 均按重导入协议（`reimport`）执行，SIFT100M 与 Deep100M 由 `scripts/six_arm_supervisor.py` 与 `scripts/six_arm_checkpoint.py` 监督断点恢复与合规告警过期（严格遵循不屏蔽告警、`bluestore_slow_ops_warn_lifetime` 临时过期后立即恢复校验为 `86400`）。RADOS 快照已通过小规模回滚验证，保留用于后续重复实验按容量评估。
+- 下一步重点：在 METIS 布局下开展代表性多轮重复与零等待异步对比（验证 250 μs 等待窗口是否可进一步压低排队）、生成四数据集 24 组发布图表并补齐端到端 Compute 对照，随后开展持续更新并发检索实验，测量新版本可见时延与查询 P99。[四数据集六组正式报告](docs/reports/four-dataset-six-arm-evaluation-2026-12-15.md) · [实施方案](docs/optimization-implementation-plan.md)
 
 ## 源码和实验材料
 

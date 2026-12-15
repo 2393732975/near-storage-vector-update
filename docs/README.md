@@ -4,7 +4,7 @@
 
 ## 当前工作
 
-- [四数据集对象布局与两级聚合对照](reports/four-dataset-six-arm-status-2026-12-10.md) 列出六组设计、实时工件入口与 Text2Image10M 已验收结果。
+- [四数据集对象布局与两级聚合六组对照实验报告](reports/four-dataset-six-arm-evaluation-2026-12-15.md) 汇总全部 24 个合格 case 的端到端性能、因子拆解、METIS 与二级聚合交互机制及原始工件入口。
 - [GIST1M 的 METIS 对象布局与两级聚合实验报告](reports/metis-gist1m-layout-evaluation-2026-11-30.md) 保存冻结图回放、同期布局对比和全部六组在线结果。
 - [二级聚合与 Deep100M 高召回五组诊断](reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md#deep100m-高召回五组诊断) 保留正式 A/B 及异步派发、多查询协议、合批和等待窗口拆分。
 - [四数据集高召回基线实验报告](reports/high-recall-baseline-four-dataset-report-2026-11-30.md) 汇总正式 Compute / OSD 对照的 24 个合格 case、调参过程和剩余瓶颈。

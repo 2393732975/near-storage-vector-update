@@ -21,13 +21,13 @@ Git 保存正式报告、归档报告、汇总图和可复现脚本。实验主�
 | GIST1M METIS 同图回放 | `results/metis-gist1m-20261130T114602993852363Z/` 及其 `rep-2/`、`rep-3/` 里的 `edges.tsv`、`frozen-search.tsv`、`partition/manifest.json`、`partition/layout.tsv` 和 `evaluation.json` |
 | GIST1M 六组正式对照 | 仅开一级的三轮配对在 `results/metis-gist1m-ceph-20261130T181200Z/`。两级全关的配对在 `results/metis-gist1m-ungrouped-20261202T065947Z/`。两级全开分别在 `results/metis-gist1m-two-level-20261207T131004Z-Ljh1Dq15/` 和 `results/gist1m-modulo-two-level-20261207T141848Z-oZDQSxgW/`。各根目录的 `manifest.json` 记录输入和二进制哈希，`summary.json` 汇总结果 |
 | Text2Image10M、SIFT100M、Deep100M 的 METIS 映射 | `results/metis-text2image10m-20261207T140205Z-TUF2Qf68/`、`results/metis-sift100m-20261207T142038Z-DL59z4S3/` 和 `results/metis-deep100m-20261207T140544Z-wL6clZQq/`。分别读取 `partition/manifest.json` 和 `partition/layout.tsv`，100M 共用冻结图来源记录在 `results/metis-100m-edge-preparation-20261207T140306Z-RjIFYD2a/` |
+| Text2Image10M、SIFT100M、Deep100M 六组最终归集 | Text2Image10M：`results/text2image10m-six-arm-resume-20261210T115147Z/`；SIFT100M：`results/sift100m-six-arm-supervised-20261212T061136648444Z/`；Deep100M：`results/deep100m-six-arm-supervised-20261214T202936492608Z/`。各目录包含最终 `summary.json`、`manifest.json`、`status.json`（`completed: 6/6`）及各 arm 工件/符号链接 |
+| 六组监督恢复与告警审计 | `results/six-arm-supervised-20261211T185435Z-n978IpAG/`（SIFT100M 全程与 Deep100M 前 2 组）、`results/six-arm-supervised-20261214T035600Z-deep100m/` 与 `results/six-arm-supervised-20261214T202800Z-deep100m/`（Deep100M 断点续跑至 6/6 收官及告警合规过期审计） |
 | 快照原型验证 | `results/snapshot-live-check-20261207/nsvux_snaptest_b639a496f5fa.validation.json` 记录小规模正文、OMAP 和重复恢复校验。各正式跑次的 `manifest.json` 和 `status.json` 给出实际采用的恢复方式 |
 
-历史阶段 5A 使用旧低召回基线。Deep100M 高召回五组诊断研究执行器、跨更新合并和等待窗口，四数据集六组实验研究对象布局与两级聚合的组合。两者使用各自的同期分母。详细口径和执行版本见[阶段 5A 与 Deep100M 诊断](reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md)和 [GIST1M 布局报告](reports/metis-gist1m-layout-evaluation-2026-11-30.md)。
+历史阶段 5A 使用旧低召回基线。Deep100M 高召回五组诊断研究执行器、跨更新合并和等待窗口，四数据集六组实验研究对象布局与两级聚合的组合。两者使用各自的同期分母。详细口径和执行版本见[四数据集六组正式报告](reports/four-dataset-six-arm-evaluation-2026-12-15.md)、[阶段 5A 与 Deep100M 诊断](reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md)和 [GIST1M 布局报告](reports/metis-gist1m-layout-evaluation-2026-11-30.md)。
 
-2026-12-10 UTC 的进度快照为 GIST1M 6/6、Text2Image10M 5/6、SIFT100M 0/6、Deep100M 0/6。第六组 Text2Image10M 的续跑在 `results/text2image10m-six-arm-resume-20261210T115147Z/`，队列在 `results/six-arm-queue-20261210T115203Z-yz1kujHH/`。各目录下的 `status.json` 提供运行状态，`summary.json` 给出完成并验收的配置，队列的 `status.json` 给出后续调度。后续启动新批次时按 UTC 时间和进程参数定位运行目录，部分本地 `*.latest` 指针仍记录早期尝试。
-
-续跑目录通过符号链接引用前一批已完成的配置。保留 `results/text2image10m-six-arm-*` 的运行链、目录结构和目标，连同同名 `.launch.log`、`results/text2image10m-*-tools-*` 以及 `results/six-arm-queue-*` 的队列记录。复核进度时同时检查 `status.json`、`summary.json` 与真实进程。已连接的 Ceph 进程检查和恢复方式见[实验手册](experiment-runbook.md)。
+截至 **2026-12-14 20:43 UTC**，四数据集六组矩阵 **24/24 组已全部结项验收**（GIST1M 6/6、Text2Image10M 6/6、SIFT100M 6/6、Deep100M 6/6）。续跑目录通过符号链接引用前一批已验收配置；归档或备份时须保留 `results/text2image10m-six-arm-*`、`results/sift100m-six-arm-*`、`results/deep100m-six-arm-*` 的符号链接目标链，连同 `results/six-arm-supervised-*` 与 `results/sift100m-cleanup-resume-tools-LP8ZcIOd/`。
 
 ## 历史阶段的数据位置
 
