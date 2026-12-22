@@ -1,6 +1,6 @@
 # 现有四节点 Ceph 原地升级与 RGW/LanceDB 部署计划
 
-2026-12-22 UTC · 第一阶段已完成整盘重建。复用 n114、n115、n118、n119 和现有物理盘，在同一个 FSID 内先完成 SSD 布局调整，再执行 cephadm 原地升级。升级后启用 Ceph 原生 RGW/LanceDB，并部署近存储向量更新项目的 Vampire 兼容版本。项目和 RGW 对照所用的 Ceph 池均落到 SSD，使用同等的副本策略。n114 的虚拟环境用于演练、发布物验证和故障复现。
+2026-12-22 UTC · 已完成整盘重建和第一跳 Squid 升级。复用 n114、n115、n118、n119 和现有物理盘，在同一个 FSID 内调整 SSD 布局并执行 cephadm 原地升级。达到 Vampire 后启用 Ceph 原生 RGW/LanceDB，并部署近存储向量更新项目的兼容版本。项目和 RGW 对照所用的 Ceph 池均落到 SSD，使用同等的副本策略。n114 的虚拟环境用于演练、发布物验证和故障复现。
 
 **滚动升级的放行条件见第 4 节。** 开始维护前，四个活动 OSD 均未通过 `ok-to-stop`。先解决单副本造成的重启阻塞，再逐盘改造。版本升级使用维护窗口内重新核对的 Ceph 健康、镜像和运行时结果。
 
@@ -12,7 +12,15 @@
 - `osd.2/3/4` 已沿用原编号改为整盘，容量分别为 223.6、223.6、447.1 GiB。加上 n118 的 `osd.0`，四 OSD 合计约 1,341.4 GiB，135 个 PG 回到 `active+clean`。整盘前后的 `rbd` 对象清单及四个样本正文校验一致，完整归档在 n115 独立系统盘完成校验。回填并发在换盘维护期间从 1 临时调至 2，验收后已恢复。
 - 旧项目曾将各 OSD 的 `osd_class_dir` 指向自定义目录，导致 `devicehealth` 所需的内置 `lock` 类无法加载。通过单 OSD 可停检查逐个恢复镜像默认类目录并重启，随后用原 `.mgr` 数据库验证 MGR 恢复，`rados lock list` 可正常读取 SQLite 文件的锁信息。Vampire 发布物应在镜像默认类目录中增加项目 CLS，保留镜像内置库。[Ceph SQLite VFS](https://docs.ceph.com/en/quincy/rados/api/libcephsqlite/)
 - 四台主机均为 Ubuntu 20.04.6，默认 Python 为 3.8.10。CPU 特征通过 x86-64-v3 预检，宿主 Python 与 cephadm 实际调用路径仍需在进入 Umbrella 前解决。n114 的 MON 空间触及 30% 告警线，已启用 n115 独立 NVMe 文件系统上的归档校验，空间告警按现场实际可用空间复查。[Umbrella 运行要求](https://docs.ceph.com/en/latest/releases/umbrella/#v21-2-0-umbrella)
-- 现网 `ceph orch upgrade check` 已将 Quay 上摘要 `sha256:7ee84bfe74b0c3b13645338c71c21e08d4e1dd487e60200ddc9bfe230d2d765b` 识别为稳定版 Squid 19.2.8。正式升级前仍须通过第 4 节的健康检查及分阶段操作。[Squid 发布说明](https://docs.ceph.com/en/latest/releases/squid/#v19-2-8-squid)
+- 现网 `ceph orch upgrade check` 将 Quay 上摘要 `sha256:7ee84bfe74b0c3b13645338c71c21e08d4e1dd487e60200ddc9bfe230d2d765b` 识别为稳定版 Squid 19.2.8，该摘要用于第一跳。[Squid 发布说明](https://docs.ceph.com/en/latest/releases/squid/#v19-2-8-squid)
+
+### 2026-12-22 Squid 升级执行记录
+
+- 在 n114 的独立单机 VM 内，以 1 MON、2 MGR、3 OSD 演练 Quincy 17.2.8 → Squid 19.2.8，校验升级前后的 RADOS 正文、xattr 和 OMAP 一致。Quincy 的宿主辅助脚本在演练 VM 内修正了 Ubuntu 24.04 上带空格的 AppArmor profile 名解析。现网 Ubuntu 20.04 直接通过四台宿主预检并按发行版默认 cephadm 流程运行。
+- 四台宿主均验证了已锁定摘要的 Squid 镜像。n115 直拉其中一层超时，从 n114 导入同一镜像内容后，以原 Quay 摘要再次拉取和启动成功。演练 VM 释放后，现网在 `HEALTH_OK` 下启动滚动升级。
+- 现网 4 MON、2 MGR 和 4 OSD 均已收敛到 Squid 19.2.8，最低 MON 和 OSD 发行版均为 Squid。确认原 FSID、135 个 `active+clean` PG 和四个独立可停检查。Cephadm 升级完成后恢复原有 PG autoscaler 设置。使用现有客户端读回 `rbd` 的 1,000 个对象清单，四个正文样本的 SHA-256 均与换盘前一致。
+- 升级重启后对 54 个保留旧大 OMAP 统计的项目 PG 重新执行 deep-scrub，确认该项告警消失。Cephadm 已完成 OSD 守护进程密钥轮换。截止当轮验收，`HEALTH_WARN` 仅含 CephX 迁移提示。现网保留旧客户端认证兼容，仍有 11 个客户端身份需要逐项核对。[Squid CephX 密钥轮换](https://docs.ceph.com/en/squid/rados/configuration/auth-config-ref/#upgrading-and-rotating-cephx-keys)
+- Umbrella 要求所有宿主的 cephadm 使用 Python 3.9 或更新版本，宿主变更按第 3.4 节维护窗口审阅。Vampire 稳定版发布后再按第 2 节安排正式 RGW/LanceDB 部署。[Umbrella 运行要求](https://docs.ceph.com/en/latest/releases/umbrella/#v21-2-0-umbrella) · [Ceph 发布计划](https://www.ceph.io/en/users/releases/)
 
 ## 1. 现网基线与首要阻塞
 
