@@ -79,6 +79,18 @@ void TestInsertLifecycle() {
           "finalize request did not round-trip");
 }
 
+void TestClsWriteReplySizes() {
+  ghnsw::RequestEnvelope envelope;
+  // Vampire records replies from write operations using RETURNVEC. The
+  // deployment needs to keep its OSD limit in sync with these wire sizes.
+  envelope.opcode = static_cast<uint32_t>(ghnsw::Opcode::kReserveInsertId);
+  Require(ghnsw::EncodeResponse(envelope, ghnsw::ReserveInsertReply{}).length() == 112,
+          "reservation reply size changed; review the Ceph write reply limit");
+  envelope.opcode = static_cast<uint32_t>(ghnsw::Opcode::kFinalizeInsert);
+  Require(ghnsw::EncodeResponse(envelope, ghnsw::StatusReply{}).length() == 52,
+          "status reply size changed; review the Ceph write reply limit");
+}
+
 void TestVectorRef() {
   ghnsw::VectorRef reference;
   reference.global_id = 99;
@@ -275,6 +287,7 @@ int main() {
   try {
     TestEdgePatchBatch();
     TestInsertLifecycle();
+    TestClsWriteReplySizes();
     TestVectorRef();
     TestCasLabel();
     TestRequestEnvelope();

@@ -22,6 +22,7 @@
 #include "include/ceph_assert.h"
 #include "nsvu/placement.hpp"
 #include "nsvu/import_batches.hpp"
+#include "nsvu/ceph_connection.hpp"
 #include "nsvu/protocol.hpp"
 #include <hnswlib/hnswlib.h>
 
@@ -34,6 +35,7 @@ using ghnsw::VectorRef;
 struct Config {
   std::string input;
   std::string input_format = "u8bin";
+  nsvu::CephConnectionOptions ceph;
   std::string keyring;
   std::string meta_pool = "nsvu_meta";
   std::string owner_pool_prefix = "nsvu_owner_";
@@ -578,6 +580,12 @@ Config ParseArgs(int argc, const char** argv) {
       cfg.input_format = next("--input-format");
     } else if (arg == "--keyring") {
       cfg.keyring = next("--keyring");
+    } else if (arg == "--ceph-conf") {
+      cfg.ceph.conf = next("--ceph-conf");
+    } else if (arg == "--ceph-client") {
+      cfg.ceph.client = next("--ceph-client");
+    } else if (arg == "--expected-fsid") {
+      cfg.ceph.expected_fsid = next("--expected-fsid");
     } else if (arg == "--meta-pool") {
       cfg.meta_pool = next("--meta-pool");
     } else if (arg == "--owner-pool-prefix") {
@@ -826,14 +834,15 @@ int main(int argc, const char** argv) {
     WriteProgress(cfg, "map_internal_ids_done", cfg.num_vectors, cfg.num_vectors, NowSec() - t0);
 
     librados::Rados cluster;
-    Ensure(cluster.init2("client.admin", "client", 0), "rados init");
-    Ensure(cluster.conf_read_file("/etc/ceph/ceph.conf"), "read ceph.conf");
+    Ensure(cluster.init2(cfg.ceph.client.c_str(), "client", 0), "rados init");
+    Ensure(cluster.conf_read_file(cfg.ceph.conf.c_str()), "read ceph.conf");
     if (!cfg.keyring.empty()) {
       Ensure(cluster.conf_set("keyring", cfg.keyring.c_str()), "set keyring");
     }
     Ensure(cluster.conf_set("rados_osd_op_timeout", std::to_string(cfg.osd_op_timeout_seconds).c_str()), "set OSD operation timeout");
     Ensure(cluster.conf_set("rados_mon_op_timeout", "30"), "set monitor operation timeout");
     Ensure(cluster.connect(), "cluster connect");
+    cfg.ceph.VerifyFsid(cluster);
 
     librados::IoCtx meta_ioctx;
     Ensure(cluster.ioctx_create(cfg.meta_pool.c_str(), meta_ioctx), "open meta pool");
