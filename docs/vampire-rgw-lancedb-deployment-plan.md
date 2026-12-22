@@ -1,6 +1,6 @@
 # 现有四节点 Ceph 原地升级与 RGW/LanceDB 部署计划
 
-2026-12-22 UTC · 第一阶段已开始。复用 n114、n115、n118、n119 和现有物理盘，在同一个 FSID 内先完成 SSD 布局调整，再执行 cephadm 原地升级。移除已迁空的故障 `osd.1`，保留 n118 的 `osd.0`，逐台将 `osd.2/3/4` 改为整块 SATA SSD 上各部署一个 BlueStore OSD。升级后启用 Ceph 原生 RGW/LanceDB，并部署近存储向量更新项目的 Vampire 兼容版本。项目和 RGW 对照所用的 Ceph 池均落到 SSD，使用同等的副本策略。现有 n114 VM 用于演练、发布物验证和故障复现。
+2026-12-22 UTC · 第一阶段已完成整盘重建。复用 n114、n115、n118、n119 和现有物理盘，在同一个 FSID 内先完成 SSD 布局调整，再执行 cephadm 原地升级。升级后启用 Ceph 原生 RGW/LanceDB，并部署近存储向量更新项目的 Vampire 兼容版本。项目和 RGW 对照所用的 Ceph 池均落到 SSD，使用同等的副本策略。n114 的虚拟环境用于演练、发布物验证和故障复现。
 
 **滚动升级的放行条件见第 4 节。** 开始维护前，四个活动 OSD 均未通过 `ok-to-stop`。先解决单副本造成的重启阻塞，再逐盘改造。版本升级使用维护窗口内重新核对的 Ceph 健康、镜像和运行时结果。
 
@@ -9,6 +9,8 @@
 - 开场保存了 MON map、OSDMap、CRUSH map、池配置、cephadm 服务规格和认证备份。VM 已导入生产项目的 `nsvu_meta`，正文和 OMAP 校验一致。取证和备份保存在宿主受控目录。
 - n118 的故障 `osd.1` 已通过普通 cephadm 流程退役。OSDMap、CRUSH 放置桶和 cephadm 守护进程清单均已移除该实例，原盘未清理。删除 CRUSH 权重后，Ceph 对其余 OSD 上的一部分 PG 重新计算了放置。随后按 PG 恢复结果放行下一项操作。
 - 获得授权清理现有项目实验数据后，停止全量实验归档。已清除 102 个项目实验池中的 1,089 个 `hnsw.*` 对象，并逐池确认 HEAD 对象清单为空。保留池定义和放置记录，逐批调整至 `size=3/min_size=2`。四个在役 OSD 分别通过 `ok-to-stop`。`rbd` 池有 1,000 个 RADOS 基线对象，保持其三副本策略，已导出归档并在 VM 对全部 1,000 个条目完成导入试运行。`.mgr` 继续作为系统池使用。
+- `osd.2/3/4` 已沿用原编号改为整盘，容量分别为 223.6、223.6、447.1 GiB。加上 n118 的 `osd.0`，四 OSD 合计约 1,341.4 GiB，135 个 PG 回到 `active+clean`。整盘前后的 `rbd` 对象清单及四个样本正文校验一致，完整归档在 n115 独立系统盘完成校验。回填并发在换盘维护期间从 1 临时调至 2，验收后已恢复。
+- 旧项目曾将各 OSD 的 `osd_class_dir` 指向自定义目录，导致 `devicehealth` 所需的内置 `lock` 类无法加载。通过单 OSD 可停检查逐个恢复镜像默认类目录并重启，随后用原 `.mgr` 数据库验证 MGR 恢复，`rados lock list` 可正常读取 SQLite 文件的锁信息。Vampire 发布物应在镜像默认类目录中增加项目 CLS，保留镜像内置库。[Ceph SQLite VFS](https://docs.ceph.com/en/quincy/rados/api/libcephsqlite/)
 - 四台主机均为 Ubuntu 20.04.6，默认 Python 为 3.8.10。CPU 特征通过 x86-64-v3 预检，宿主 Python 与 cephadm 实际调用路径仍需在进入 Umbrella 前解决。n114 的 MON 空间触及 30% 告警线，已启用 n115 独立 NVMe 文件系统上的归档校验，空间告警按现场实际可用空间复查。[Umbrella 运行要求](https://docs.ceph.com/en/latest/releases/umbrella/#v21-2-0-umbrella)
 - 现网 `ceph orch upgrade check` 已将 Quay 上摘要 `sha256:7ee84bfe74b0c3b13645338c71c21e08d4e1dd487e60200ddc9bfe230d2d765b` 识别为稳定版 Squid 19.2.8。正式升级前仍须通过第 4 节的健康检查及分阶段操作。[Squid 发布说明](https://docs.ceph.com/en/latest/releases/squid/#v19-2-8-squid)
 
@@ -81,8 +83,8 @@ Vampire 启动开发周期的 `v22.0.0` 中，后台表处理仍是模拟等待�
 
 1. **移除 `osd.1`。** 维护窗口内复核当前 FSID、n118、序列号、`down/out`、无 PG 和 `safe-to-destroy`。用 cephadm 的普通 OSD 移除流程，监控移除队列，确认 `osd.1` 从 OSDMap、CRUSH 和 cephadm daemon 清单消失。设备保持退役并保留原盘。对 n118 的 `osd.0` 与 MON 保持正常服务。[Quincy cephadm 移除 OSD](https://docs.ceph.com/en/quincy/cephadm/services/osd/#remove-an-osd)
 2. **把可恢复性放在整盘清理之前。** 完成第 3.1 节备份和第 3.2 节副本整改。对待换 OSD 的全部 PG 保存池、acting set、快照及 upmap，确认其余三台主机容量够承接完整回填，并保有 `nearfull` 安全余量。每次仅处理一块盘，同一时间保持其余三台主机正常。按现场容量验证拟定的 `2 → 3 → 4` 顺序。重新确认待处理整盘的主机、序列号、`/dev/disk/by-id`、ceph-volume/LVM 标签以及 `sdb2` 无新增用途。
-3. **逐台迁出并按原编号重建。** 使用 cephadm 的 `--replace` 流程排空目标 OSD，保留原编号的替换位置并观察 `ceph orch osd rm status`。待目标 PG 归零、`safe-to-destroy` 复核通过、旧守护进程或设备映射已停止占用后，才清理已批准整盘上的旧 BlueStore/LVM 和两段分区，重新确认整盘在设备清单中可用。每次仅提交一台主机和一个唯一设备的部署规格，先用 cephadm dry-run 核对匹配，再在同一主机按整盘部署。OSD 数据设备以整块 SSD 交给 ceph-volume，底层仍可由 BlueStore 使用 LVM。若预览或实际部署无法沿用原编号，暂停，先明确新编号和相关脚本、upmap 的更新范围。[Quincy cephadm 替换 OSD 与保留编号](https://docs.ceph.com/en/quincy/cephadm/services/osd/#replacing-an-osd) · [旧设备与 LVM 元数据清理](https://docs.ceph.com/en/quincy/ceph-volume/lvm/zap/#removing-devices)
-4. **恢复一个 OSD 后再处理下一个。** 单盘验收包括正确序列号、整盘容量、OSD 编号、`up/in`、`ssd` 类别、三副本池的 PG 回填结束、全体 PG `active+clean` 和项目样本读回。逐台复核所有活动 OSD 的 `ok-to-stop`。发现空间不足、回填受阻、主机不可用、未找到数据或健康问题时暂停。清理整盘之后的数据依赖幸存副本或已验证的独立备份。整批完成后重新记录 OSDMap、CRUSH 以及项目 owner 的实际放置。
+3. **逐台迁出并按原编号重建。** 使用 cephadm 的 `--replace` 流程排空目标 OSD，保留原编号的替换位置并观察 `ceph orch osd rm status`。待目标 PG 归零、`safe-to-destroy` 通过、旧守护进程退出后，按原 OSD ID 和 UUID 清理旧 BlueStore/LVM。Quincy 会拒绝直接 zap 仍有分区的整盘。旧 LVM 清理并复核两个分区无占用后，再清理经序列号确认的目标盘分区表。设备清单确认该整盘可用后，只向同一主机提交这一块盘。若实际部署分配了不同 OSD 编号，暂停并核对脚本和 upmap。[Quincy cephadm 替换 OSD 与保留编号](https://docs.ceph.com/en/quincy/cephadm/services/osd/#replacing-an-osd) · [旧设备与 LVM 元数据清理](https://docs.ceph.com/en/quincy/ceph-volume/lvm/zap/#removing-devices)
+4. **恢复一个 OSD 后再处理下一个。** 单盘验收包括序列号、整盘容量、OSD 编号、`up/in`、`ssd` 类别、按整盘容量核对 CRUSH 权重、PG 回填完成和基线读回。cephadm 沿用 OSD ID 时可能同时沿用旧权重，应按容量校正后等放置收敛。下一轮开始前复核所有 PG `active+clean` 和待处理 OSD 的 `ok-to-stop`。整批完成后重新记录 OSDMap、CRUSH 以及项目 owner 的实际放置。[CRUSH 权重](https://docs.ceph.com/en/quincy/rados/operations/crush-map/#adjusting-osd-weight)
 
 ### 3.4 宿主、容器和客户端先决条件
 
