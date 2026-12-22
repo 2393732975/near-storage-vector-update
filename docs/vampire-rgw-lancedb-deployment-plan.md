@@ -1,0 +1,149 @@
+# 现有四节点 Ceph 原地升级与 RGW/LanceDB 部署计划
+
+2026-12-22 UTC · 待审阅。复用 n114、n115、n118、n119 和现有物理盘，在同一个 FSID 内先完成 SSD 布局调整，再执行 cephadm 原地升级。移除已迁空的故障 `osd.1`，保留 n118 的 `osd.0`，逐台将 `osd.2/3/4` 改为整块 SATA SSD 上各部署一个 BlueStore OSD。升级后启用 Ceph 原生 RGW/LanceDB，并部署近存储向量更新项目的 Vampire 兼容版本。项目和 RGW 对照所用的 Ceph 池均落到 SSD，使用同等的副本策略。现有 n114 VM 仅承担演练、发布物验证和故障复现。
+
+**现网暂不具备开始滚动升级的条件。** 四个活动 OSD 均未通过 `ok-to-stop`，且存在磁盘 I/O 和心跳告警。最先执行的阶段是分类保护数据、处理现网健康、解决单副本造成的重启阻塞。本文记录了只读盘点，实际变更按维护窗口分别审阅。
+
+## 1. 现网基线与首要阻塞
+
+| 项目 | 2026-12-22 的只读结果 |
+| --- | --- |
+| 软件与控制面 | Quincy `17.2.8`，cephadm 管理。4 MON 在 quorum，n115 为活动 MGR、n114 有备用 MGR。当前没有升级任务。MON 最低发行版和 `require_osd_release` 均为 Quincy |
+| 数据面 | n118 的 `osd.0`、n114 的 `osd.2`、n115 的 `osd.3`、n119 的 `osd.4` 为 `up/in`，n118 的 `osd.1` 已 `down/out`。4 个活动 OSD 均使用现有设备 |
+| 池和放置 | 104 个池，135 个 PG `active+clean`。102 个池为 `size=1/min_size=1`，`.mgr` 和 `rbd` 是 `size=3/min_size=2`。所有池使用现有复制规则，OSDMap 有 72 条 `pg_upmap_items` |
+| 单个 OSD 可停检查 | `osd.0` 会使 42 个 PG 不可用，`osd.2`、`osd.3`、`osd.4` 各会使 20 个 PG 不可用，四项均返回 `ok_to_stop=false` |
+| 健康 | `HEALTH_ERR`。55 个大 OMAP 对象，`devicehealth` 报磁盘 I/O 错误，现网读数还出现前后向心跳慢告警，最长约 4.1–4.7 秒 |
+| 空间与运行时 | 集群显示约 797 GiB 可用，较小 OSD 为 n114/n115 的两个 111 GiB 设备，各剩约 88 GiB。n114 为 Ubuntu 20.04.6，默认 `python3` 为 3.8.10，宿主根文件系统约 558 GiB 可用。其他三台需通过授权入口核对 Python、CPU 指令集、内核、Docker、LVM、系统根盘空间与备份容量 |
+
+PG 的 `active+clean` 表示已达到该池当前的复制策略。一个单副本 PG 正常时也会显示 clean，唯一 OSD 停止时该 PG 会失去可服务的副本。cephadm 滚动升级依赖可停检查，维护窗口中的业务停写也需要配合消除这道编排阻塞。[Ceph 的可停检查](https://docs.ceph.com/en/latest/man/8/ceph/#osd) · [Quincy cephadm 升级机制](https://docs.ceph.com/en/quincy/cephadm/upgrade/) · [本项目现有布局](reports/metadata-management-and-crush-placement-2026-11-23.md)
+
+### 在役设备和分区复核
+
+现场复核确认，n118 的 `osd.0` 对应 `/dev/sdc`，当前 `up/in` 且 SMART 总体检查通过，继续在役。故障 `osd.1` 对应同机 `/dev/sdd`，序列号 `S45PNC1RC02813`。最新读数仍为 SMART 总体失败，属性 202 当前值 1、阈值 10，设备保留此前的短自检失败记录。Ceph 的 `safe-to-destroy` 已通过 `osd.1`，实施时按第 3.3 节从集群移除该故障实例。[历史短自检和型号记录](archive/reports/baseline-preparation-stop-diagnosis-2026-11-19.md#5-软件侧排查与授权短自检)
+
+| 主机 | 在役 OSD 所用分区 | 同盘另一分区的现状 |
+| --- | --- | --- |
+| n114 | `osd.2` 使用 `/dev/sdb1`，111.0 GiB | `/dev/sdb2`，112.6 GiB，未发现文件系统或 LVM 签名、挂载或 swap |
+| n115 | `osd.3` 使用 `/dev/sdb1`，111.0 GiB | `/dev/sdb2`，112.6 GiB，未发现文件系统或 LVM 签名、挂载、swap 或打开它的进程 |
+| n119 | `osd.4` 使用 `/dev/sdb1`，223.0 GiB | `/dev/sdb2`，224.1 GiB，未发现文件系统或 LVM 签名、挂载、swap 或打开它的进程 |
+
+三个第二分区所在的 SSD 都已纳入整盘改造目标。每块盘最终只运行一个 OSD，继续保持四个物理主机故障域。此举增加每个 OSD 的可用容量，现有 SSD 的介质类型与随机读取特性继续作为正式实验基线。四台主机的 4 TB HDD 保留其现有归属。
+
+## 2. 版本路线和两个目标档位
+
+首选桥接路线是 **Quincy `17.2.8` → Squid `19.2.8` → Umbrella `21.2.2` → 经批准的 Vampire `22.2.z`**。Squid 的发布说明明确给出 Quincy 升级入口。Ceph 的稳定版政策覆盖从前两代稳定版滚动升级，因此从 Squid 直达 Umbrella 优先演练，以减少一次全量守护进程重启。若实际发行说明、镜像或演练有阻塞，再采用 Squid → Tentacle `20.2.6` → Umbrella。若阻塞来自宿主运行时或健康告警，先解除原有阻塞。桥接版本是文档当日已发布的点版本，执行前重新锁定版本及镜像摘要。每跳单独验收，MGR、MON、OSD 及最低版本标记收敛后再开始下一跳。[稳定版升级政策](https://docs.ceph.com/en/latest/releases/#stable-releases) · [Squid 升级说明](https://docs.ceph.com/en/latest/releases/squid/#upgrading-from-quincy-or-reef) · [Tentacle 升级说明](https://docs.ceph.com/en/latest/releases/tentacle/#upgrading-from-reef-or-squid) · [三个点版本的官方公告](https://ceph.io/en/news/blog/2026/v21-2-2-v20-2-6-v19-2-8-combo-released/) · [cephadm 版本检查实现](https://github.com/ceph/ceph/blob/cd11c234a14263d1aa406bbce69b7ad5df171be1/src/pybind/mgr/cephadm/upgrade.py)
+
+| 目标档位 | 选择与放行条件 |
+| --- | --- |
+| **有稳定版后启用** | 默认把同一套集群升级到通过验收的 Umbrella，待 Vampire 稳定版可用后，在现有 n114 VM 上从上一版做真实 cephadm 升级演练，再升级现网。Umbrella 是可停留的稳定桥接点，项目与 RGW 双路径交付在 Vampire 验收后完成 |
+| **需要提前启用原生向量** | 现有 VM 已验证 Vampire 提交 `cd11c234a14263d1aa406bbce69b7ad5df171be1` 的原生后端与真实 ANN，可作为功能参照。若管理员明确接受实验集群运行开发版，从合法可追溯的 Vampire 构建中选择候选，核对维护修复、实际版本标识、cephadm 可升级性和回退演练，再审议从已验收的 Umbrella 向该候选前进。当前 vstart 输出的短版本为 `d11c23`，属于源码构建；发布物需实证能被 cephadm 正确解析、识别和编排 |
+
+Vampire 启动开发周期的 `v22.0.0` 中，后台表处理仍是模拟等待。固定 VM 提交有真实后台建索引实现。直接只给 Quincy 增加 Vampire RGW 会引入跨代 RGW、MON、OSD、librados 组合，现有证据只覆盖全栈同版，实施路线以同一目标发行版的守护进程和客户端为准。[官方发布计划](https://www.ceph.io/en/users/releases/) · [v22.0.0 后台处理](https://github.com/ceph/ceph/blob/v22.0.0/src/rgw/rgw_s3vector_background.cc) · [已验证提交的后台实现](https://github.com/ceph/ceph/blob/cd11c234a14263d1aa406bbce69b7ad5df171be1/src/rgw/rgw_s3vector_background.cc)
+
+## 3. 原地升级前的处理顺序
+
+### 3.1 停写、盘点与独立备份
+
+1. **确定维护范围。** 按服务和池确认所有写端，包含项目 Coordinator、导入和清理脚本、定时任务及可能使用 `rbd` 的其他客户端。准备当前实验运行清单和维护窗口。项目部分停写并持有共享 runner 锁，等在途更新结束，保存最后一个确认更新、活跃 label、布局指纹和全量 checker。对其他客户端分别由负责人确认停写或连续性要求。
+2. **保留源配置与数据。** 保存 cephadm 服务规格、守护进程镜像摘要、MON/OSDMap、CRUSH、池和 namespace、PG 映射、已有 upmap、CephX 配置与认证的受控备份。关键项目池对当前数据做 `rados export`，RBD 由其应用负责人导出一致性副本，单列快照、克隆、镜像依赖。可重建的历史实验保存冻结图、布局、覆盖和查询工件、日志与哈希。对象数为零的池仍核对快照、克隆和归属，现网已有无 head 对象却占用数据的样例。对持续写入的跨池项目，备份一致性来自停写与排空。
+3. **验证恢复。** 备份保存在 Ceph 数据设备之外，经核准可用 n114 的独立宿主文件系统作暂存，有可靠独立备份位置时再做一份复制。核对容量和 SHA-256，用现有 VM 恢复有代表性的一组项目池，校验正文、xattr、OMAP、活跃 label 和查询。对无法从冻结输入重建的内容，要求可读备份及可重复的恢复记录。池快照与数据同属原集群，可作本地复位工件，独立恢复依赖外部备份。恢复演练须写明预计中断和可接受的数据丢失范围。[rados 导出导入](https://docs.ceph.com/en/latest/man/8/rados/) · [RBD 快照、克隆及导出](https://docs.ceph.com/en/latest/man/8/rbd/) · [项目快照与 checker](experiment-runbook.md#用-rados-快照恢复实验索引)
+
+### 3.2 健康问题与单副本整改
+
+| 风险 | 处理方法 | 放行要求 |
+| --- | --- | --- |
+| `devicehealth` 与心跳 | 取现有 MGR、OSD 和内核的设备及链路日志，核对 SMART、LVM/BlueStore、磁盘和网卡负载、丢包及时间同步。对 `osd.1` 复核 PG、服务依赖与设备身份后独立退役 | 活动 OSD 无持续 I/O 错误和心跳异常。故障 `osd.1` 按第 3.3 节从集群移除 |
+| 大 OMAP | 将告警定位到池、对象和当前用途，检查 deep-scrub、导出和重恢复耗时。项目大对象如需细分，以冻结输入在维护完成后单独重导。保持告警可见 | 已逐项分类，能备份并读回，恢复及升级演练通过；受影响池的异常增长或活跃慢操作消退 |
+| 102 个单副本池 | 先分为必须保留、可重建、待确认。优先在现有四个 OSD 上按池把保留数据扩成 `size=3/min_size=2`，使用 `host` 故障域。每批先扩 `size`、等复制完成且 PG clean、再设 `min_size`。保留原 upmap 和规则记录，逐批核对 acting set 与最满 OSD 的余量。确实已归档且可重建的实验池如需回收，走单独审批 | 形成完整池清单，四个 `ok-to-stop` 均通过。任何一项阻塞需定位到 PG 和池，即使该池为空。硬盘资源不足以满足可停门槛时，安排容量或归档变更后重测 |
+
+单副本池的 `ceph df detail` 逻辑用量合计约 66.61 GiB。假设全部保留并由一副本升到三副本，新增逻辑副本量粗估约 133.23 GiB，实际写入由快照、对象和 OMAP、放置偏差、恢复余量共同决定。用现有 CRUSH/PG 和逐池容量清单预估最小 OSD 峰值，从小池先试并逐批回读 `ceph osd df tree`。复制动作全部发生在当前四个活动 OSD。历史固定主 OSD 的 upmap 逐条审查，相关实验池的结果和复现参数单独保留。当前单副本、单 PG 布局的旧复位脚本会删除重建固定名称池，从新版运行手册中隔离该入口。[CRUSH 故障域](https://docs.ceph.com/en/latest/rados/operations/crush-map/) · [池与 PG 说明](https://docs.ceph.com/en/latest/rados/operations/pools/) · [项目旧复位脚本](../scripts/initialize-experiment-pools.sh)
+
+### 3.3 故障 OSD 移除与三块 SSD 整盘重建
+
+目标是一台主机一块专用 SATA SSD 承载当前集群的 OSD。按期望保留 `osd.2`、`osd.3`、`osd.4` 的编号和各自主机。改造安排在 Quincy 版本内，验收后再开始版本迁移。
+
+| 顺序 | 主机和设备 | 序列号 | 目标 |
+| --- | --- | --- | --- |
+| 先退役 | n118 `osd.1`，`/dev/sdd` | `S45PNC1RC02813` | 从当前 Ceph 集群移除故障实例，保留故障介质供交接 |
+| 1 | n114 `osd.2`，`/dev/sdb1` → 整块 `/dev/sdb` | `50026B7782339015` | 约 111.0 → 223.6 GiB |
+| 2 | n115 `osd.3`，`/dev/sdb1` → 整块 `/dev/sdb` | `50026B77823396FC` | 约 111.0 → 223.6 GiB |
+| 3 | n119 `osd.4`，`/dev/sdb1` → 整块 `/dev/sdb` | `S45PNC1RC02815` | 约 223.0 → 447.1 GiB |
+
+上述为整盘物理容量估算，实际 OSD 容量以 `ceph osd df tree` 为准。仅移除已停用的 `osd.1` 不减少当前有效容量。整盘改造后，四个活动 OSD 的原始容量预计由约 **892 GiB 增至 1,341 GiB**，增加约 **449 GiB**，可用逻辑容量仍按副本数、最满 OSD 与恢复余量核算。
+
+1. **移除 `osd.1`。** 维护窗口内复核当前 FSID、n118、序列号、`down/out`、无 PG 和 `safe-to-destroy`。用 cephadm 的普通 OSD 移除流程，监控移除队列，确认 `osd.1` 从 OSDMap、CRUSH 和 cephadm daemon 清单消失。设备保持退役并保留原盘。对 n118 的 `osd.0` 与 MON 保持正常服务。[Quincy cephadm 移除 OSD](https://docs.ceph.com/en/quincy/cephadm/services/osd/#remove-an-osd)
+2. **把可恢复性放在整盘清理之前。** 完成第 3.1 节备份和第 3.2 节副本整改。对待换 OSD 的全部 PG 保存池、acting set、快照及 upmap，确认其余三台主机容量够承接完整回填，并保有 `nearfull` 安全余量。每次仅处理一块盘，同一时间保持其余三台主机正常。按现场容量验证拟定的 `2 → 3 → 4` 顺序。重新确认待处理整盘的主机、序列号、`/dev/disk/by-id`、ceph-volume/LVM 标签以及 `sdb2` 无新增用途。
+3. **逐台迁出并按原编号重建。** 使用 cephadm 的 `--replace` 流程排空目标 OSD，保留原编号的替换位置并观察 `ceph orch osd rm status`。待目标 PG 归零、`safe-to-destroy` 复核通过、旧守护进程或设备映射已停止占用后，才清理已批准整盘上的旧 BlueStore/LVM 和两段分区，重新确认整盘在设备清单中可用。每次仅提交一台主机和一个唯一设备的部署规格，先用 cephadm dry-run 核对匹配，再在同一主机按整盘部署。OSD 数据设备以整块 SSD 交给 ceph-volume，底层仍可由 BlueStore 使用 LVM。若预览或实际部署无法沿用原编号，暂停，先明确新编号和相关脚本、upmap 的更新范围。[Quincy cephadm 替换 OSD 与保留编号](https://docs.ceph.com/en/quincy/cephadm/services/osd/#replacing-an-osd) · [旧设备与 LVM 元数据清理](https://docs.ceph.com/en/quincy/ceph-volume/lvm/zap/#removing-devices)
+4. **恢复一个 OSD 后再处理下一个。** 单盘验收包括正确序列号、整盘容量、OSD 编号、`up/in`、`ssd` 类别、三副本池的 PG 回填结束、全体 PG `active+clean` 和项目样本读回。逐台复核所有活动 OSD 的 `ok-to-stop`。发现空间不足、回填受阻、主机不可用、未找到数据或健康问题时暂停。清理整盘之后的数据依赖幸存副本或已验证的独立备份。整批完成后重新记录 OSDMap、CRUSH 以及项目 owner 的实际放置。
+
+### 3.4 宿主、容器和客户端先决条件
+
+- **四台宿主逐台预检。** 检查 `cephadm check-host`、宿主 Python、容器运行时、镜像可达性、时间同步、LVM/设备归属、根盘、CPU 与容器基线。Umbrella 起要求 cephadm 使用 Python 3.9 或更新版本，官方 Umbrella 镜像另要求 x86-64-v3。n114 当前默认 Python 3.8.10，需在相应升级前通过已授权的宿主管理流程解决实际调用的解释器。宿主改动和重启安排独立于 Ceph 版本跳转，在 VM 演练后逐台审批。保留原 SSH、LVM 和 cephadm 服务身份，沿用现有 `sudo -n` 授权。[Umbrella 运行要求](https://docs.ceph.com/en/latest/releases/umbrella/#v21-2-0-umbrella) · [cephadm 主机先决条件](https://docs.ceph.com/en/latest/cephadm/install/#requirements)
+- **逐跳核对客户端兼容。** Quincy 到新补丁版 Squid 前，按该版的 Critical Upgrade Steps 核对认证兼容迁移。清点旧 librados 客户端和 RBD/CephFS 内核客户端，只在维护流程的正式步骤中修订密钥或认证策略。任何密钥材料只输出到权限受控的备份文件夹。[Squid 的关键升级步骤入口](https://docs.ceph.com/en/latest/releases/squid/#upgrading-from-quincy-or-reef) · [Tentacle 的关键升级步骤入口](https://docs.ceph.com/en/latest/releases/tentacle/#upgrading-from-reef-or-squid)
+- **构建和预拉取。** 对每跳锁镜像 digest、验证镜像版本和完整源码身份，在全部宿主预先核对能拉取、能启动，并核算镜像空间。用现有 n114 VM 同盘或其受限空间的临时盘做单机 cephadm 升级、样本对象恢复与持久性演练，按容量复用工件。vstart 功能验收和 cephadm 升级验收分别记录。项目 CLS 调用在中间版本阶段保持停用，最终 Vampire 镜像通过兼容验收后恢复。如果其他客户端依赖某自定义 CLS，逐跳先提供兼容插件及受影响服务清单。[自定义镜像升级](https://docs.ceph.com/en/latest/cephadm/upgrade/#using-customized-container-images) · [Ceph 容器来源](https://docs.ceph.com/en/latest/install/containers/)
+
+## 4. 现有 FSID 内的滚动升级剧本
+
+下列命令是审阅后执行的模板，所有参数取同一维护清单。集群状态查询为只读，`upgrade check` 可能触发目标镜像检查或拉取。每跳由管理员确认后才提交 cephadm 任务，使用固定镜像摘要并监控至完成。
+
+```bash
+set -euo pipefail
+ceph_site=(sudo -n ceph -c "$SITE_CONF" --keyring "$SITE_ADMIN_KEYRING")
+test "$("${ceph_site[@]}" fsid)" = "$SITE_FSID"
+"${ceph_site[@]}" status
+"${ceph_site[@]}" versions
+"${ceph_site[@]}" orch upgrade status
+"${ceph_site[@]}" osd df tree
+for osd in 0 2 3 4; do
+  "${ceph_site[@]}" osd ok-to-stop "$osd"
+done
+"${ceph_site[@]}" orch upgrade check "$TARGET_IMAGE_DIGEST"
+```
+
+| 顺序 | 工作与阶段末验收 |
+| --- | --- |
+| U0 · 维护前 | 已移除故障 `osd.1`，`osd.2/3/4` 已整盘重建。完成备份和恢复演练，集群健康、四 OSD 可停、备用 MGR、MON quorum 符合门槛。维护清单记录原 autoscaler 模式、集群标志、调度器配置、镜像、FSID 和守护进程状态。按发行版说明在升级窗口内暂缓必要的 PG 变化，记录恢复值 |
+| U1 · Quincy 到 Squid | 先过该版关键升级步骤。在 `upgrade check` 与主机检查通过后，以 `ceph orch upgrade start --image <digest>` 启动。观察 MGR、MON 和 OSD 的顺序与状态。每个 OSD 重启后核对 `up/in`、PG 和副本恢复，重点观察大 OMAP、心跳和磁盘告警 |
+| U2 · 到 Umbrella | U1 全部版本收敛且旧客户端健康、四节点通过 Python、CPU 和镜像运行检查后，走已演练的 Squid → Umbrella 路径。需要加 Tentacle 桥接时，同样逐跳执行。复验 PG autoscaler 的实际行为、`min_mon_release`、`require_osd_release` 和池放置。Umbrella 可作为稳定停留点并复核现有服务 |
+| U3 · 到 Vampire | 目标版本、维护补丁和镜像符合第 2 节。现有 VM 已完整演练上一版至该候选，原生 RGW 上游 ANN、CLS 重放与重启持久性全部通过。现网升级目标镜像在实际 OSD 类目录中具备匹配插件，RGW 在核心守护进程全部收敛后启用 |
+| U4 · 升级结项 | `ceph versions` 与 cephadm 容器摘要匹配，4 OSD `up/in`、PG 全部 `active+clean`。核对最低版本标记按 cephadm 的支持流程推进，清还维护期临时的调度和集群标志，执行项目与原生 RGW 双路径验证，再按时序开放业务 |
+
+cephadm 下优先由编排器控制守护进程重启，使用 `ceph orch upgrade status`、`ceph versions` 和 cephadm 事件监督。发现不可停、PG 不可用、长时间降级、MON quorum 不稳、宿主掉线、认证失败、磁盘故障、镜像版本异常或备份校验失败，先暂停升级并冻结相关写入。保存状态并按目标版本排障，恢复后重新核对门槛再继续。cephadm 在完成一批 OSD 升级时可能自动推进最低 OSD 版本，最低版本标志不用于规避升级检查。[Quincy 升级命令 API](https://docs.ceph.com/en/quincy/api/mon_command_api/#cephadm) · [升级及分阶段操作](https://docs.ceph.com/en/latest/cephadm/upgrade/)
+
+## 5. Vampire 上部署项目与原生向量
+
+两套系统共享同一批 SSD OSD。项目以 librados 访问自己的 meta/owner 池，OSD 上的 `hnsw_global` 负责对象内操作。RGW 处理 S3 Vectors 并调用内嵌 LanceDB，使用自己的 zone 池持久化。逻辑 owner、chunk 和 OID 由项目决定，随后 RADOS 按对象和池映射到 PG，CRUSH/OSDMap 决定当前主 OSD 与副本。实验池使用可验证的 `ssd` 设备类别放置规则与 `host` 故障域，开跑前核对各池 acting set 的介质和副本数。复制策略改变和滚动重启后重新采样实际落点。[Ceph 对象与 PG 映射](https://docs.ceph.com/en/latest/architecture/dynamic-cluster-management/) · [CRUSH 设备类别](https://docs.ceph.com/en/quincy/rados/operations/crush-map/#device-classes) · [原生 S3 Vectors 存储](https://docs.ceph.com/en/latest/radosgw/s3vectors/)
+
+### 5.1 项目发布、原数据检查与 CLS
+
+1. **审查 VM 移植补丁。** 项目基线为 `f01180ea6ab11b40fc30f734c90555aa59d36ae8`，已测补丁在 n114 的 `/home/hhf/ceph-vampire-lab/evidence/nsvu-vampire-port.patch`，SHA-256 为 `1a0217ecb1886e427bffe5a97b9c8b6f205c22c59d4fe37f742b61a5f1a240e3`。Vampire 用同提交的头文件、生成头和 librados 构建客户端与 `.so`，走 C++23 和类型化 CLS。只读接口用 `IoCtx::exec`，写接口用 `ObjectWriteOperation::exec` 与 `OPERATION_RETURNVEC`。保留方法名、对象命名与协议编码，Quincy 保留独立构建模式，两种都校验 `make all check`。
+2. **固定容器发布物。** 使用目标版本可验证的官方镜像加匹配 CLS，或从同一源码和子模块打包整个镜像。确认 RGW 包含 `WITH_RADOSGW=ON`、`WITH_RADOSGW_LANCEDB=ON`、`WITH_RADOSGW_RADOS=ON` 对应功能，检查运行镜像内的 LanceDB 共享库、CephFS Python 绑定、RADOS 类依赖及实际版本。将 `libcls_hnsw_global.so` 放进 OSD 镜像的 `osd_class_dir`，保留原类加载项并添加 `hnsw_global`，维持原默认执行权限，通过限定池的 CephX 身份验证类调用。发布后在所有可能承载项目 PG 的 OSD 核对镜像、插件摘要与实调用。写业务客户端、导入器和检查器显式指定集群配置、身份、私有 keyring、预期 FSID 和池清单。[类型化客户端接口](https://github.com/ceph/ceph/blob/cd11c234a14263d1aa406bbce69b7ad5df171be1/src/include/rados/librados.hpp) · [OSD 类加载机制](https://github.com/ceph/ceph/blob/cd11c234a14263d1aa406bbce69b7ad5df171be1/src/osd/ClassHandler.cc)
+3. **应用并验证写回复配置。** VM 中 `reserve_insert_id` 带封套为 112 字节，目标版本的默认 64 字节回复限制触发了 `-EOVERFLOW`。先在最终镜像重测写回复大小，确认现有项目协议可用 128 字节上限，再把该值作用到可能承接项目 PG 的 OSD，并逐个读回。重放探针验证 reserve/finalize 及 CAS 等写回复，记录未重复推进元数据。[写回复大小限制](https://github.com/ceph/ceph/blob/cd11c234a14263d1aa406bbce69b7ad5df171be1/src/osd/PrimaryLogPG.cc#L4784)
+4. **验证原池读回。** 原地升级保留对象与数据盘。先在原项目池以只读身份检查向量正文、OMAP、active label、冻结布局指纹和小批终态真实查询。将旧池的备用复制和变更后的物理映射写入清单。写验收使用独立沙盒池或从同一冻结图新导入的实验池，成功后才按单写者原则恢复原项目写入。若选定旧图编码或布局不合格，保持原数据并在**同一 FSID**下新建项目池，从冻结工件重新导入并验收。旧的全实验复位脚本会重建既有名称池，采用新版显式带前缀入口。
+
+### 5.2 启用原生 RGW/LanceDB
+
+- 在升级收敛后发布一个独立的 RGW 服务，首选资源测量后可承载的现有主机，配置单 zone、TLS、专用 S3 用户和新向量桶。保留 RGW 的其他所需 API 并追加 `s3vectors`。读有效 `rgw_s3vector_backend=rgw`、`rgw_s3vector_data_s3_bucket=false` 和索引类型（VM 为 `ivf_flat`），再建向量桶。后端存储选项在建桶时确定。该部署用现有 Ceph 上的 RGW 池和同类复制策略，与项目池的权限和名称分离。[RGW 服务规格](https://docs.ceph.com/en/latest/cephadm/services/rgw/) · [S3 Vectors 后端和建桶语义](https://docs.ceph.com/en/latest/radosgw/s3vectors/)
+- 用已知向量走写入、覆盖、点读、Top-K、删除和重启恢复，再跑固定目标版本的 `test_background_index_rebuild` 与 `test_query_consistency_before_and_after_index_build`。使用该提交的 SDK 扩展调用 `GetIndexStats`，要求索引分段由 0 增至至少 1，索引行数上升，索引对象实际出现于 RGW 数据池，建索引前后查询满足正确性。后续如果引入第二 RGW 作为可用性对照，在同 zone 上做 A 写 B 读和重部署读回。该版本 S3 Vectors 的跨 zone 同步范围按该版文档和测试认定，首轮选单 zone。[上游 RGW 测试](https://github.com/ceph/ceph/blob/cd11c234a14263d1aa406bbce69b7ad5df171be1/src/test/rgw/s3vectors/s3vector_test.py) · [SDK 扩展](https://github.com/ceph/ceph/blob/cd11c234a14263d1aa406bbce69b7ad5df171be1/examples/rgw/boto3/s3vectors-service-2.sdk-extras.json)
+
+## 6. 移植和可比性验收
+
+| 顺序 | 验收动作与证据 |
+| --- | --- |
+| 小图复现 | 先复用 768 条 960 维的 GIST 工件和精确 L2 真值。项目 Compute、OSD 一级与双级聚合分别从同一冻结图导入新池。Compute 原生调用大于零且 CLS 为零，OSD 侧有真实 CLS，更新零失败、全量 checker 零错误零告警。单 worker 到四 worker，记录 PG 与主 OSD、重放和旧数据读回 |
+| 对照扩大 | 1 万到 10 万点先做容量、恢复和索引峰值校验，再跑 GIST1M。RGW 从完全覆盖的基础 ANN 开始，项目沿用高召回门槛。固定存储资源、数据语义、请求并发和客户端位置，每轮重置逻辑输入并轮换顺序。为了可比性，正式实验中项目池和 RGW 数据池保持相同介质与副本策略，完整记录 PG、upmap 和版本 |
+| 指标拆分 | 点读返回完整向量，Top-10 查询统一结果字段，单条和批量更新分开。更新分别测请求确认、精确新内容首次可查、进入 ANN 索引，另测重建实际触发期间的查询尾延迟。VM 中 RGW 每轮的 72 条覆盖已可查询但仍待索引，因而这一轮写入确认耗时独立报告。同步记录 Recall@10、P50/P95/P99、失败/重试、RPC 与阶段耗时 |
+| 切回项目正常运行 | 核对原池版本、活跃 label、停止写入点与维护后的完整性。目标项目版本仅用指定 FSID、池和身份接管。记录恢复写入时点、RGW endpoint 接入范围、可供复跑的验收证据 |
+
+原始迁移证据在 n114 的 `/home/hhf/ceph-vampire-lab/验收记录.md`、`向量读写时延.md` 与 `evidence/`。正式配对沿用项目 Recall@10 至少 90%、Compute/OSD 绝对差不超过 0.5 个百分点的高召回口径。四 OSD 复制实验与原 Quincy 单副本案例属于不同物理口径，归档时附实际映射明细。[项目质量门槛](../AGENTS.md#对照口径与实验结果) · [实验手册](experiment-runbook.md)
+
+## 7. 故障停止、前向修复与恢复责任
+
+| 时点 | 处置 |
+| --- | --- |
+| 开始版本升级前 | 阻塞项可在现有版本继续整改。停止维护轮变更，恢复经验证的客户端运行状态；池或放置改动按逐项审核和备份执行，保留新增副本只要匹配可用性要求 |
+| 已开始某跳升级 | 使用 cephadm 暂停和收集证据，辨别已更新守护进程和最低标志，排查镜像、Quorum、宿主、认证和 I/O 后优先前向完成当前版本。停止编排任务只结束调度，已升级的数据和二进制需要按实际版本处置。严禁按旧容器镜像回写同一份已升级 OSD 数据 |
+| 最终版本上的应用问题 | 暂停对应项目写端或隔离 RGW 测试入口。保留兼容同一 Ceph 版本、同一磁盘格式的上一个已验收镜像和应用产物，可在独立验证后滚动回到该应用或插件版本。原池检查和更新流水确认后恢复写入 |
+| 必须恢复到旧 Ceph 数据格式 | 以已验证的独立备份重建可用环境。只有四台旧机器时，这可能意味着维护中断、在原设备重建以及回放业务记录，需要单独审阅并授权。按最后一个一致性备份和已存更新流水明确恢复完整度 |
+
+维护按三个窗口展开。第一窗口完成备份、故障 OSD 移除、三块 SSD 逐台整盘重建和四 OSD 可停复核。第二窗口执行至经确认的稳定桥接版本。第三窗口选择 Vampire 稳定版或单独批准开发版，完成项目与 RGW 部署验收。每一跳留存前后健康、镜像摘要、最低版本、客户端可用性、PG 和变更记录。数据和凭据管理按 [AGENTS.md](../AGENTS.md#实验机操作与仓库协作) 执行。[Ceph 对停止升级的语义](https://docs.ceph.com/en/latest/releases/squid/#upgrading-from-quincy-or-reef) · [cephadm 重新部署操作](https://docs.ceph.com/en/latest/cephadm/operations/#redeploying-or-reconfiguring-a-daemon)
