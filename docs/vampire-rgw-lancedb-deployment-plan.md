@@ -1,12 +1,20 @@
 # 现有四节点 Ceph 原地升级与 RGW/LanceDB 部署计划
 
-2026-12-22 UTC · 待审阅。复用 n114、n115、n118、n119 和现有物理盘，在同一个 FSID 内先完成 SSD 布局调整，再执行 cephadm 原地升级。移除已迁空的故障 `osd.1`，保留 n118 的 `osd.0`，逐台将 `osd.2/3/4` 改为整块 SATA SSD 上各部署一个 BlueStore OSD。升级后启用 Ceph 原生 RGW/LanceDB，并部署近存储向量更新项目的 Vampire 兼容版本。项目和 RGW 对照所用的 Ceph 池均落到 SSD，使用同等的副本策略。现有 n114 VM 仅承担演练、发布物验证和故障复现。
+2026-12-22 UTC · 第一阶段已开始。复用 n114、n115、n118、n119 和现有物理盘，在同一个 FSID 内先完成 SSD 布局调整，再执行 cephadm 原地升级。移除已迁空的故障 `osd.1`，保留 n118 的 `osd.0`，逐台将 `osd.2/3/4` 改为整块 SATA SSD 上各部署一个 BlueStore OSD。升级后启用 Ceph 原生 RGW/LanceDB，并部署近存储向量更新项目的 Vampire 兼容版本。项目和 RGW 对照所用的 Ceph 池均落到 SSD，使用同等的副本策略。现有 n114 VM 用于演练、发布物验证和故障复现。
 
-**现网暂不具备开始滚动升级的条件。** 四个活动 OSD 均未通过 `ok-to-stop`，且存在磁盘 I/O 和心跳告警。最先执行的阶段是分类保护数据、处理现网健康、解决单副本造成的重启阻塞。本文记录了只读盘点，实际变更按维护窗口分别审阅。
+**滚动升级的放行条件见第 4 节。** 开始维护前，四个活动 OSD 均未通过 `ok-to-stop`。先解决单副本造成的重启阻塞，再逐盘改造。版本升级使用维护窗口内重新核对的 Ceph 健康、镜像和运行时结果。
+
+### 2026-12-22 第一阶段执行记录
+
+- 开场保存了 MON map、OSDMap、CRUSH map、池配置、cephadm 服务规格和认证备份。VM 已导入生产项目的 `nsvu_meta`，正文和 OMAP 校验一致。取证和备份保存在宿主受控目录。
+- n118 的故障 `osd.1` 已通过普通 cephadm 流程退役。OSDMap、CRUSH 放置桶和 cephadm 守护进程清单均已移除该实例，原盘未清理。删除 CRUSH 权重后，Ceph 对其余 OSD 上的一部分 PG 重新计算了放置。随后按 PG 恢复结果放行下一项操作。
+- 获得授权清理现有项目实验数据后，停止全量实验归档。已清除 102 个项目实验池中的 1,089 个 `hnsw.*` 对象，并逐池确认 HEAD 对象清单为空。保留池定义和放置记录，逐批调整至 `size=3/min_size=2`。四个在役 OSD 分别通过 `ok-to-stop`。`rbd` 池有 1,000 个 RADOS 基线对象，保持其三副本策略，已导出归档并在 VM 对全部 1,000 个条目完成导入试运行。`.mgr` 继续作为系统池使用。
+- 四台主机均为 Ubuntu 20.04.6，默认 Python 为 3.8.10。CPU 特征通过 x86-64-v3 预检，宿主 Python 与 cephadm 实际调用路径仍需在进入 Umbrella 前解决。n114 的 MON 空间触及 30% 告警线，已启用 n115 独立 NVMe 文件系统上的归档校验，空间告警按现场实际可用空间复查。[Umbrella 运行要求](https://docs.ceph.com/en/latest/releases/umbrella/#v21-2-0-umbrella)
+- 现网 `ceph orch upgrade check` 已将 Quay 上摘要 `sha256:7ee84bfe74b0c3b13645338c71c21e08d4e1dd487e60200ddc9bfe230d2d765b` 识别为稳定版 Squid 19.2.8。正式升级前仍须通过第 4 节的健康检查及分阶段操作。[Squid 发布说明](https://docs.ceph.com/en/latest/releases/squid/#v19-2-8-squid)
 
 ## 1. 现网基线与首要阻塞
 
-| 项目 | 2026-12-22 的只读结果 |
+| 项目 | 2026-12-22 维护开始前的只读结果 |
 | --- | --- |
 | 软件与控制面 | Quincy `17.2.8`，cephadm 管理。4 MON 在 quorum，n115 为活动 MGR、n114 有备用 MGR。当前没有升级任务。MON 最低发行版和 `require_osd_release` 均为 Quincy |
 | 数据面 | n118 的 `osd.0`、n114 的 `osd.2`、n115 的 `osd.3`、n119 的 `osd.4` 为 `up/in`，n118 的 `osd.1` 已 `down/out`。4 个活动 OSD 均使用现有设备 |
@@ -79,7 +87,7 @@ Vampire 启动开发周期的 `v22.0.0` 中，后台表处理仍是模拟等待�
 ### 3.4 宿主、容器和客户端先决条件
 
 - **四台宿主逐台预检。** 检查 `cephadm check-host`、宿主 Python、容器运行时、镜像可达性、时间同步、LVM/设备归属、根盘、CPU 与容器基线。Umbrella 起要求 cephadm 使用 Python 3.9 或更新版本，官方 Umbrella 镜像另要求 x86-64-v3。n114 当前默认 Python 3.8.10，需在相应升级前通过已授权的宿主管理流程解决实际调用的解释器。宿主改动和重启安排独立于 Ceph 版本跳转，在 VM 演练后逐台审批。保留原 SSH、LVM 和 cephadm 服务身份，沿用现有 `sudo -n` 授权。[Umbrella 运行要求](https://docs.ceph.com/en/latest/releases/umbrella/#v21-2-0-umbrella) · [cephadm 主机先决条件](https://docs.ceph.com/en/latest/cephadm/install/#requirements)
-- **逐跳核对客户端兼容。** Quincy 到新补丁版 Squid 前，按该版的 Critical Upgrade Steps 核对认证兼容迁移。清点旧 librados 客户端和 RBD/CephFS 内核客户端，只在维护流程的正式步骤中修订密钥或认证策略。任何密钥材料只输出到权限受控的备份文件夹。[Squid 的关键升级步骤入口](https://docs.ceph.com/en/latest/releases/squid/#upgrading-from-quincy-or-reef) · [Tentacle 的关键升级步骤入口](https://docs.ceph.com/en/latest/releases/tentacle/#upgrading-from-reef-or-squid)
+- **逐跳核对客户端兼容。** Quincy 到新补丁版 Squid 前，按该版的 Critical Upgrade Steps 核对认证迁移。cephadm 负责守护进程密钥的升级和轮换，应用客户端的兼容性检查与密钥轮换另行按维护流程执行。清点旧 librados 客户端和 RBD/CephFS 内核客户端，任何密钥材料只输出到权限受控的备份文件夹。[Squid 的关键升级步骤入口](https://docs.ceph.com/en/latest/releases/squid/#upgrading-from-quincy-or-reef) · [Tentacle 的关键升级步骤入口](https://docs.ceph.com/en/latest/releases/tentacle/#upgrading-from-reef-or-squid)
 - **构建和预拉取。** 对每跳锁镜像 digest、验证镜像版本和完整源码身份，在全部宿主预先核对能拉取、能启动，并核算镜像空间。用现有 n114 VM 同盘或其受限空间的临时盘做单机 cephadm 升级、样本对象恢复与持久性演练，按容量复用工件。vstart 功能验收和 cephadm 升级验收分别记录。项目 CLS 调用在中间版本阶段保持停用，最终 Vampire 镜像通过兼容验收后恢复。如果其他客户端依赖某自定义 CLS，逐跳先提供兼容插件及受影响服务清单。[自定义镜像升级](https://docs.ceph.com/en/latest/cephadm/upgrade/#using-customized-container-images) · [Ceph 容器来源](https://docs.ceph.com/en/latest/install/containers/)
 
 ## 4. 现有 FSID 内的滚动升级剧本
@@ -116,9 +124,9 @@ cephadm 下优先由编排器控制守护进程重启，使用 `ceph orch upgrad
 
 ### 5.1 项目发布、原数据检查与 CLS
 
-1. **审查 VM 移植补丁。** 项目基线为 `f01180ea6ab11b40fc30f734c90555aa59d36ae8`，已测补丁在 n114 的 `/home/hhf/ceph-vampire-lab/evidence/nsvu-vampire-port.patch`，SHA-256 为 `1a0217ecb1886e427bffe5a97b9c8b6f205c22c59d4fe37f742b61a5f1a240e3`。Vampire 用同提交的头文件、生成头和 librados 构建客户端与 `.so`，走 C++23 和类型化 CLS。只读接口用 `IoCtx::exec`，写接口用 `ObjectWriteOperation::exec` 与 `OPERATION_RETURNVEC`。保留方法名、对象命名与协议编码，Quincy 保留独立构建模式，两种都校验 `make all check`。
-2. **固定容器发布物。** 使用目标版本可验证的官方镜像加匹配 CLS，或从同一源码和子模块打包整个镜像。确认 RGW 包含 `WITH_RADOSGW=ON`、`WITH_RADOSGW_LANCEDB=ON`、`WITH_RADOSGW_RADOS=ON` 对应功能，检查运行镜像内的 LanceDB 共享库、CephFS Python 绑定、RADOS 类依赖及实际版本。将 `libcls_hnsw_global.so` 放进 OSD 镜像的 `osd_class_dir`，保留原类加载项并添加 `hnsw_global`，维持原默认执行权限，通过限定池的 CephX 身份验证类调用。发布后在所有可能承载项目 PG 的 OSD 核对镜像、插件摘要与实调用。写业务客户端、导入器和检查器显式指定集群配置、身份、私有 keyring、预期 FSID 和池清单。[类型化客户端接口](https://github.com/ceph/ceph/blob/cd11c234a14263d1aa406bbce69b7ad5df171be1/src/include/rados/librados.hpp) · [OSD 类加载机制](https://github.com/ceph/ceph/blob/cd11c234a14263d1aa406bbce69b7ad5df171be1/src/osd/ClassHandler.cc)
-3. **应用并验证写回复配置。** VM 中 `reserve_insert_id` 带封套为 112 字节，目标版本的默认 64 字节回复限制触发了 `-EOVERFLOW`。先在最终镜像重测写回复大小，确认现有项目协议可用 128 字节上限，再把该值作用到可能承接项目 PG 的 OSD，并逐个读回。重放探针验证 reserve/finalize 及 CAS 等写回复，记录未重复推进元数据。[写回复大小限制](https://github.com/ceph/ceph/blob/cd11c234a14263d1aa406bbce69b7ad5df171be1/src/osd/PrimaryLogPG.cc#L4784)
+1. **审查并纳入适配提交。** 已在本仓库的本地 `vampire-compat` 分支整理代码，提交 `fceec5dfe2936d6c3d909fd7365cbfb17c045c8d`。隔离工作树在 n114 的 `/home/hhf/ceph-vampire-lab/nsvu-port`。现网发布前将该提交纳入实际部署版本。Vampire 使用目标 Ceph 同一提交的头文件、生成头和 librados 构建客户端与 `.so`，走 C++23 和类型化 CLS。只读接口用 `IoCtx::exec`，写接口用 `ObjectWriteOperation::exec` 与 `OPERATION_RETURNVEC`。保留方法名、对象命名与协议编码，Quincy 保留旧构建方式，两种都已在独立产物目录中通过 `all check`。[Ceph 对象类 SDK](https://docs.ceph.com/en/latest/rados/api/objclass-sdk/) · [Ceph 上游写回复测试](https://github.com/ceph/ceph/blob/cd11c234a14263d1aa406bbce69b7ad5df171be1/src/test/cls_hello/test_cls_hello.cc)
+2. **固定容器发布物和上线权限。** 使用目标版本可验证的官方镜像加匹配 CLS，或从同一源码和子模块打包整个镜像。确认 RGW 包含 `WITH_RADOSGW=ON`、`WITH_RADOSGW_LANCEDB=ON`、`WITH_RADOSGW_RADOS=ON` 对应功能，检查运行镜像内的 LanceDB 共享库、CephFS Python 绑定、RADOS 类依赖及实际版本。将 `libcls_hnsw_global.so` 放进 OSD 镜像的 `osd_class_dir`，在 `osd_class_load_list` 保留原类并添加 `hnsw_global`，保持 `osd_class_default_list` 为发行版默认。实测 vstart 将默认执行列表设为 `*` 时，`allow rwx pool=<池名>` 可以执行项目 CLS，收窄到发行版默认列表后该 cap 返回 `-EPERM`。本轮验证的生产口径是专用客户端 `mon 'allow r'`，对**每个指定项目池**单列 OSD cap `allow * pool=<池名>`，其他池访问被拒绝。确需再缩减方法范围时用目标版本单独复验。发布后在所有可能承接项目 PG 的 OSD 核对镜像、插件摘要、有效配置和实调用。写业务客户端、导入器和检查器显式指定集群配置、身份、私有 keyring、预期 FSID 和池清单。[类型化客户端接口](https://github.com/ceph/ceph/blob/cd11c234a14263d1aa406bbce69b7ad5df171be1/src/include/rados/librados.hpp) · [OSD 类加载机制](https://github.com/ceph/ceph/blob/cd11c234a14263d1aa406bbce69b7ad5df171be1/src/osd/ClassHandler.cc) · [CephX 权限](https://docs.ceph.com/en/latest/rados/operations/user-management/)
+3. **应用并验证写回复配置。** VM 中 `reserve_insert_id` 带封套为 112 字节，目标版本的默认 64 字节回复限制触发了 `-EOVERFLOW`。协议测试已固定检验这条回复和 52 字节的状态回复。先在最终镜像重测写回复大小，确认现有项目协议可用 128 字节上限，再把该值作用到可能承接项目 PG 的 OSD，并逐个读回。重放探针验证 reserve/finalize 及 CAS 等写回复，记录未重复推进元数据。算距和多查询 CLS 是只读操作，写回复上限与它们的返回报文大小分开检查。[写回复大小限制](https://github.com/ceph/ceph/blob/cd11c234a14263d1aa406bbce69b7ad5df171be1/src/osd/PrimaryLogPG.cc#L4784)
 4. **验证原池读回。** 原地升级保留对象与数据盘。先在原项目池以只读身份检查向量正文、OMAP、active label、冻结布局指纹和小批终态真实查询。将旧池的备用复制和变更后的物理映射写入清单。写验收使用独立沙盒池或从同一冻结图新导入的实验池，成功后才按单写者原则恢复原项目写入。若选定旧图编码或布局不合格，保持原数据并在**同一 FSID**下新建项目池，从冻结工件重新导入并验收。旧的全实验复位脚本会重建既有名称池，采用新版显式带前缀入口。
 
 ### 5.2 启用原生 RGW/LanceDB
@@ -126,16 +134,39 @@ cephadm 下优先由编排器控制守护进程重启，使用 `ceph orch upgrad
 - 在升级收敛后发布一个独立的 RGW 服务，首选资源测量后可承载的现有主机，配置单 zone、TLS、专用 S3 用户和新向量桶。保留 RGW 的其他所需 API 并追加 `s3vectors`。读有效 `rgw_s3vector_backend=rgw`、`rgw_s3vector_data_s3_bucket=false` 和索引类型（VM 为 `ivf_flat`），再建向量桶。后端存储选项在建桶时确定。该部署用现有 Ceph 上的 RGW 池和同类复制策略，与项目池的权限和名称分离。[RGW 服务规格](https://docs.ceph.com/en/latest/cephadm/services/rgw/) · [S3 Vectors 后端和建桶语义](https://docs.ceph.com/en/latest/radosgw/s3vectors/)
 - 用已知向量走写入、覆盖、点读、Top-K、删除和重启恢复，再跑固定目标版本的 `test_background_index_rebuild` 与 `test_query_consistency_before_and_after_index_build`。使用该提交的 SDK 扩展调用 `GetIndexStats`，要求索引分段由 0 增至至少 1，索引行数上升，索引对象实际出现于 RGW 数据池，建索引前后查询满足正确性。后续如果引入第二 RGW 作为可用性对照，在同 zone 上做 A 写 B 读和重部署读回。该版本 S3 Vectors 的跨 zone 同步范围按该版文档和测试认定，首轮选单 zone。[上游 RGW 测试](https://github.com/ceph/ceph/blob/cd11c234a14263d1aa406bbce69b7ad5df171be1/src/test/rgw/s3vectors/s3vector_test.py) · [SDK 扩展](https://github.com/ceph/ceph/blob/cd11c234a14263d1aa406bbce69b7ad5df171be1/examples/rgw/boto3/s3vectors-service-2.sdk-extras.json)
 
+### 5.3 优化路径与旧 runner 的迁移边界
+
+| 组件 | 迁移所需操作与验收 |
+| --- | --- |
+| 取模与 METIS | 复用冻结图、旧版布局和协议，以布局工件 SHA、owner 数、chunk 容量和已存布局指纹对齐导入、更新、查询与 checker。必要时用与原试验一致的 hnswlib 工件、METIS 版本、索引宽度和参数从原冻结图生成布局，变更布局或对象划分须在新池重导。METIS 产生的是应用层对象布局，Ceph 的 CRUSH 再决定对象当前落点。[项目放置模型](reports/metis-gist1m-layout-evaluation-2026-11-30.md) · [Ceph PG 与池放置](https://docs.ceph.com/en/latest/rados/operations/placement-groups/) |
+| 一级聚合 | 在同一逻辑目标对象上执行 `distance_to_local_batch`。在同图、同输入的关闭组和开启组记录调用次数、候选数与最大候选批大小。开启后须有大于 1 的真实候选批。保留 Ceph 单对象执行边界。 |
+| 二级聚合 | 保留同目标对象分组、多个执行线程和跨更新微批。用 4 worker、250 μs 等待、5 个执行线程、最多 32 个子请求验证真实 `distance_multi_query_batch`；记录子请求数、实际 RPC 数与最大批大小，要求至少存在一个子请求数大于 1 的批。正式多 OSD 试验还要观察按主 OSD 分布和队列变化。查询脚本沿用项目支持的一级聚合，双级路径由并发更新验证。 |
+| 大规模 RADOS 请求 | 预检每个对象的预计正文、每批写入量、OMAP 请求大小及微批报文。现场 Quincy 与本次 VM 的对象上限均为 128 MiB、单写上限为 90 MiB。GIST 按原方案每对象 16,000 条 960 维 float32，正文本身约 58.6 MiB。需在发布清单显式记录每个数据集的维度、向量格式、chunk 容量和导入批大小，逐池/逐 OSD 验证配置，依靠试导入确认 OMAP 和尾部更新开销。采用与布局工件一致的容量参数。[固定提交的 OSD 对象上限](https://github.com/ceph/ceph/blob/cd11c234a14263d1aa406bbce69b7ad5df171be1/src/common/options/global.yaml.in) · [写入上限](https://github.com/ceph/ceph/blob/cd11c234a14263d1aa406bbce69b7ad5df171be1/src/common/options/osd.yaml.in) |
+| 实验启动与观测 | 驱动器必须传入目标 Ceph 版本、配置、身份、FSID、白名单池和预期放置。原地升级保留同一个 FSID，单凭 FSID 无法识别旧参数。旧初始化/复位脚本含固定池名、单 PG、单副本及手动映射假设，旧 snapshot/digest 脚本依赖默认配置和 `client.admin`，慢告警 guard 绑定历史 OSD 和 journal 单元。正式 runner 需要按目标版本和实验清单重绑定这些入口，无法适配的快照流程先用每组新建池并重导的方式。避免把历史运行脚本、旧 upmap 和旧健康例外直接带到正式新一轮实验。[初始化脚本](../scripts/initialize-experiment-pools.sh) · [快照脚本](../scripts/index-pool-snapshot.py) · [旧告警 guard](../scripts/baseline_cluster_guard.py) |
+
+Vampire 兼容工作树的构建方式如下。`CEPH_BUILD` 指目标 Ceph 的构建树，交付时还需核对容器内实际 librados 和 CLS 装载路径。Quincy 用原有 Gnu++17 选项及独立输出目录。
+
+```bash
+CEPH_SRC="$CEPH_SOURCE_DIR/src" CEPH_BUILD="$CEPH_BUILD_DIR" \
+CEPH_LIBDIR="$CEPH_BUILD_DIR/lib" HNSWLIB_INCLUDE="$HNSWLIB_HEADERS" \
+NSVU_TYPED_CLS=1 BUILD_DIR=build/vampire bash scripts/build.sh all check
+```
+
 ## 6. 移植和可比性验收
 
 | 顺序 | 验收动作与证据 |
 | --- | --- |
-| 小图复现 | 先复用 768 条 960 维的 GIST 工件和精确 L2 真值。项目 Compute、OSD 一级与双级聚合分别从同一冻结图导入新池。Compute 原生调用大于零且 CLS 为零，OSD 侧有真实 CLS，更新零失败、全量 checker 零错误零告警。单 worker 到四 worker，记录 PG 与主 OSD、重放和旧数据读回 |
+| 小图复现 | 先复用 768 条 960 维的 GIST 工件和精确 L2 真值。取模与 METIS 均从同一冻结图导入独立池，各跑 Compute 和 OSD 的全关、仅一级、两级全开，共 8 组。Compute 原生调用大于零且 CLS 为零，OSD 侧有真实 CLS，更新零失败、全量 checker 零错误零告警。四 worker 下核对实际合批、布局拒绝和错 FSID 拒绝，记录 PG 与主 OSD、重放和旧数据读回 |
+| 四主机验收 | 以最终 Vampire 镜像、现网四块 SSD、各池明确的 PG 和复制设置，逐个物理 OSD 验证插件、权限及写回复上限。确认 4 个逻辑 owner 的实际主 OSD 分布符合选定实验口径。滚动重启或允许的 PG 主副切换后复验 CLS 和写回复。对每个保留的冻结图查旧数据格式、Key/OMAP 及布局并运行同一套六组优化。留存 RGW ANN 上游回归结果 |
 | 对照扩大 | 1 万到 10 万点先做容量、恢复和索引峰值校验，再跑 GIST1M。RGW 从完全覆盖的基础 ANN 开始，项目沿用高召回门槛。固定存储资源、数据语义、请求并发和客户端位置，每轮重置逻辑输入并轮换顺序。为了可比性，正式实验中项目池和 RGW 数据池保持相同介质与副本策略，完整记录 PG、upmap 和版本 |
 | 指标拆分 | 点读返回完整向量，Top-10 查询统一结果字段，单条和批量更新分开。更新分别测请求确认、精确新内容首次可查、进入 ANN 索引，另测重建实际触发期间的查询尾延迟。VM 中 RGW 每轮的 72 条覆盖已可查询但仍待索引，因而这一轮写入确认耗时独立报告。同步记录 Recall@10、P50/P95/P99、失败/重试、RPC 与阶段耗时 |
 | 切回项目正常运行 | 核对原池版本、活跃 label、停止写入点与维护后的完整性。目标项目版本仅用指定 FSID、池和身份接管。记录恢复写入时点、RGW endpoint 接入范围、可供复跑的验收证据 |
 
 原始迁移证据在 n114 的 `/home/hhf/ceph-vampire-lab/验收记录.md`、`向量读写时延.md` 与 `evidence/`。正式配对沿用项目 Recall@10 至少 90%、Compute/OSD 绝对差不超过 0.5 个百分点的高召回口径。四 OSD 复制实验与原 Quincy 单副本案例属于不同物理口径，归档时附实际映射明细。[项目质量门槛](../AGENTS.md#对照口径与实验结果) · [实验手册](experiment-runbook.md)
+
+**2026-12-22 兼容性复验。** 固定 Ceph 提交 `cd11c234a14263d1aa406bbce69b7ad5df171be1`，使用 768 条 GIST 向量、4 个逻辑 owner 和 4 个更新 worker。8 组各完成 72 次覆盖和 72 次终态查询，更新均无失败和重试，checker 均无错误及告警，Recall@10 均为 100%。METIS 一级组观测到单批 21 个候选，双级组的 28,287 个子请求合入 21,663 次多查询 CLS，单批最多 4 个子请求。缺失 METIS 布局、访问其他池及错误 FSID 的负向检查均按预期拒绝。VM 的 OSD 改用发行版默认类执行列表并重启后，受限项目账户的重放、METIS 双级聚合完整更新与检索、RGW 两项上游 ANN 用例再次通过。受限客户端的额外一组完成了 72 次覆盖，Recall@10 为 100%。以上证据来自单物理 OSD，正式放行仍需最终镜像、四物理 OSD 和正式规模对照通过。
+
+证据见 n114 上 `/home/hhf/ceph-vampire-lab/evidence/optimization-matrix-20261222T080725/`，含适配补丁、冻结图及插件哈希、布局清单、逐组结构检查、RPC、Recall@10、CephX 与 RGW 回归日志和实际 PG 映射。对应的实验脚本在 `/home/hhf/ceph-vampire-lab/guest-vampire-optimization-matrix.sh`，其 VM FSID 是固定的，迁移到现网时使用实际维护清单重新绑定执行入口。
 
 ## 7. 故障停止、前向修复与恢复责任
 
