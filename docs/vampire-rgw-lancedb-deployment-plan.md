@@ -1,6 +1,6 @@
 # 现有四节点 Ceph 原地升级与 RGW/LanceDB 部署计划
 
-2026-12-22 UTC · 已完成整盘重建和第一跳 Squid 升级。复用 n114、n115、n118、n119 和现有物理盘，在同一个 FSID 内调整 SSD 布局并执行 cephadm 原地升级。达到 Vampire 后启用 Ceph 原生 RGW/LanceDB，并部署近存储向量更新项目的兼容版本。项目和 RGW 对照所用的 Ceph 池均落到 SSD，使用同等的副本策略。n114 的虚拟环境用于演练、发布物验证和故障复现。
+2026-12-22 UTC · 已完成整盘重建、第一跳 Squid 升级和四台宿主的 Ubuntu 22.04 升级。复用 n114、n115、n118、n119 和现有物理盘，在同一个 FSID 内调整 SSD 布局并执行 cephadm 原地升级。达到 Vampire 后启用 Ceph 原生 RGW/LanceDB，并部署近存储向量更新项目的兼容版本。项目和 RGW 对照所用的 Ceph 池均落到 SSD，使用同等的副本策略。n114 的虚拟环境用于演练、发布物验证和故障复现。
 
 **滚动升级的放行条件见第 4 节。** 开始维护前，四个活动 OSD 均未通过 `ok-to-stop`。先解决单副本造成的重启阻塞，再逐盘改造。版本升级使用维护窗口内重新核对的 Ceph 健康、镜像和运行时结果。
 
@@ -21,6 +21,30 @@
 - 现网 4 MON、2 MGR 和 4 OSD 均已收敛到 Squid 19.2.8，最低 MON 和 OSD 发行版均为 Squid。确认原 FSID、135 个 `active+clean` PG 和四个独立可停检查。Cephadm 升级完成后恢复原有 PG autoscaler 设置。使用现有客户端读回 `rbd` 的 1,000 个对象清单，四个正文样本的 SHA-256 均与换盘前一致。
 - 升级重启后对 54 个保留旧大 OMAP 统计的项目 PG 重新执行 deep-scrub，确认该项告警消失。Cephadm 已完成 OSD 守护进程密钥轮换。截止当轮验收，`HEALTH_WARN` 仅含 CephX 迁移提示。现网保留旧客户端认证兼容，仍有 11 个客户端身份需要逐项核对。[Squid CephX 密钥轮换](https://docs.ceph.com/en/squid/rados/configuration/auth-config-ref/#upgrading-and-rotating-cephx-keys)
 - Umbrella 要求所有宿主的 cephadm 使用 Python 3.9 或更新版本，宿主变更按第 3.4 节维护窗口审阅。Vampire 稳定版发布后再按第 2 节安排正式 RGW/LanceDB 部署。[Umbrella 运行要求](https://docs.ceph.com/en/latest/releases/umbrella/#v21-2-0-umbrella) · [Ceph 发布计划](https://www.ceph.io/en/users/releases/)
+
+### 2026-12-22 Ubuntu 22.04 宿主演练
+
+- 在 n114 的独立 VM 上，将 Ubuntu 20.04.6 原地升级到 Ubuntu 22.04.5 并自动重启。重启后以原 SSH 主机密钥重新连接，确认默认 Python 3.10.12、Docker 自动启动、同一摘要的 Squid 容器恢复，以及独立 LVM 样本正文校验一致。VM 使用 UEFI，四台实机使用 BIOS，实机逐台复核了 GRUB 所指的原 NVMe 系统盘。[Ubuntu Server 跨发行版升级](https://ubuntu.com/server/docs/how-to/software/upgrade-your-release/)
+- 四台实机使用同一套 Ceph 的滚动维护窗口，顺序为 n119、n118、n115、n114。每台先通过主机和 OSD 可停检查，再开始 Ubuntu 安装与重启。SSH 重连后核对原身份、系统盘和 LVM 映射、管理地址、Docker 及 cephadm 健康。每次等到四 MON、四 OSD 和全部 135 个 PG 恢复后才进入下一台。[Squid 主机维护流程](https://docs.ceph.com/en/squid/cephadm/host-management/#maintenance-mode)
+- n119 首次重启已进入 Ubuntu 22.04.5，GRUB 仍选择原来固定的 5.4 内核。四台原配置均固定此内核。复核 NVMe 启动设备、initramfs 和网卡所用的 `igb` 驱动后，使用 GRUB 单次试启动 Jammy 的 5.15 内核。验证 SSH、Docker 和系统盘及 OSD 物理卷映射后，才指向已试启动的内核，保留旧内核菜单入口。[Ubuntu grub-reboot 手册](https://manpages.ubuntu.com/manpages/jammy/man8/grub-reboot.8.html)
+- n114 同时承载操作入口、原 Grafana、Prometheus、Alertmanager 和实验 VM。最后处理 n114 时，先在 n115 临时增加监控副本并切换活动 MGR，用 n114 持久化的 systemd 任务完成重启后的校验和退出维护。四台机器的 BMC 均报告相同管理地址，远程带外恢复入口尚未核实。若主机在重启后无法恢复原 SSH 入口，需要现场控制台协助。[Squid 监控服务](https://docs.ceph.com/en/squid/cephadm/services/monitoring/) · [MGR 切换](https://docs.ceph.com/en/squid/mgr/administrator/#high-availability)
+
+### 2026-12-23 四台宿主升级验收
+
+| 主机 | Ubuntu | 运行内核 | 默认 Python | Docker |
+| --- | --- | --- | --- | --- |
+| n114 | 22.04 | `5.15.0-217-generic` | `Python 3.10.12` | `28.2.0-rc.1` |
+| n115 | 22.04 | `5.15.0-217-generic` | `Python 3.10.12` | `28.2.0-rc.1` |
+| n118 | 22.04 | `5.15.0-217-generic` | `Python 3.10.12` | `28.2.0-rc.1` |
+| n119 | 22.04 | `5.15.0-217-generic` | `Python 3.10.12` | `28.2.0-rc.1` |
+
+- 四 MON 在 quorum、四 OSD 均 up/in、135 个 PG 全部 `active+clean`。现网运行 Squid 19.2.8。`rbd` 池的 1,000 个对象和升级前清单相符，4 个正文样本的 SHA-256 一致。原项目 PG 陈旧的大 OMAP 统计已通过定向 deep-scrub 清理，健康状态保留已有 CephX 提示。
+- n114 的原监控规格、活动 MGR 和两台验收 VM 均已恢复。四台主机均完成远程重启并以原 SSH 主机密钥重连。执行证据保存在 n114 的 `/home/hhf/ceph-inplace-upgrade/ubuntu-jammy-20261222/four-hosts-ubuntu22-accepted.json`。
+- n115 重启后的 SSH 启动超出了最初的九分钟等待窗口。待网卡和 SSH 自行恢复后，接续原重启的验收。n114 在下载阶段遇到镜像连接错误，核对包数据库和软件源后，以 Ubuntu 签名索引验证的缓存重试。
+- 四台宿主的旧 MLNX_OFED `openibd` 启动报模块不匹配，`systemd-networkd-wait-online` 报超时。ConnectX-6 的链路状态均为 `ACTIVE`。Ceph 通过以太网的 TCP 管理和数据读回均已验证。
+- n114 的 Focal `ceph-common` 由 Ubuntu 升级器移除。已换用 Ubuntu Jammy 的同版本 17.2.9 客户端，复验普通 `sudo -n ceph` 管理命令。
+
+宿主 Python 已满足 Umbrella 的最低版本要求。Squid → Umbrella 仍按第 4 节在隔离环境演练并独立验收。正式 RGW/LanceDB 部署继续按第 2 节的 Vampire 发布物和功能验收执行。
 
 ## 1. 现网基线与首要阻塞
 
@@ -96,7 +120,7 @@ Vampire 启动开发周期的 `v22.0.0` 中，后台表处理仍是模拟等待�
 
 ### 3.4 宿主、容器和客户端先决条件
 
-- **四台宿主逐台预检。** 检查 `cephadm check-host`、宿主 Python、容器运行时、镜像可达性、时间同步、LVM/设备归属、根盘、CPU 与容器基线。Umbrella 起要求 cephadm 使用 Python 3.9 或更新版本，官方 Umbrella 镜像另要求 x86-64-v3。n114 当前默认 Python 3.8.10，需在相应升级前通过已授权的宿主管理流程解决实际调用的解释器。宿主改动和重启安排独立于 Ceph 版本跳转，在 VM 演练后逐台审批。保留原 SSH、LVM 和 cephadm 服务身份，沿用现有 `sudo -n` 授权。[Umbrella 运行要求](https://docs.ceph.com/en/latest/releases/umbrella/#v21-2-0-umbrella) · [cephadm 主机先决条件](https://docs.ceph.com/en/latest/cephadm/install/#requirements)
+- **四台宿主逐台预检。** 检查 `cephadm check-host`、宿主 Python、容器运行时、镜像可达性、时间同步、LVM/设备归属、根盘、CPU 与容器基线。Umbrella 起要求 cephadm 使用 Python 3.9 或更新版本，官方 Umbrella 镜像另要求 x86-64-v3。现网从 Ubuntu 20.04 的 Python 3.8.10 基线出发，通过获批的 Ubuntu 22.04 升级解决宿主解释器依赖。宿主重启和 Ceph 版本跳转分别验收。保留原 SSH、LVM 和 cephadm 服务身份，沿用现有 `sudo -n` 授权。[Umbrella 运行要求](https://docs.ceph.com/en/latest/releases/umbrella/#v21-2-0-umbrella) · [cephadm 主机先决条件](https://docs.ceph.com/en/latest/cephadm/install/#requirements)
 - **逐跳核对客户端兼容。** Quincy 到新补丁版 Squid 前，按该版的 Critical Upgrade Steps 核对认证迁移。cephadm 负责守护进程密钥的升级和轮换，应用客户端的兼容性检查与密钥轮换另行按维护流程执行。清点旧 librados 客户端和 RBD/CephFS 内核客户端，任何密钥材料只输出到权限受控的备份文件夹。[Squid 的关键升级步骤入口](https://docs.ceph.com/en/latest/releases/squid/#upgrading-from-quincy-or-reef) · [Tentacle 的关键升级步骤入口](https://docs.ceph.com/en/latest/releases/tentacle/#upgrading-from-reef-or-squid)
 - **构建和预拉取。** 对每跳锁镜像 digest、验证镜像版本和完整源码身份，在全部宿主预先核对能拉取、能启动，并核算镜像空间。用现有 n114 VM 同盘或其受限空间的临时盘做单机 cephadm 升级、样本对象恢复与持久性演练，按容量复用工件。vstart 功能验收和 cephadm 升级验收分别记录。项目 CLS 调用在中间版本阶段保持停用，最终 Vampire 镜像通过兼容验收后恢复。如果其他客户端依赖某自定义 CLS，逐跳先提供兼容插件及受影响服务清单。[自定义镜像升级](https://docs.ceph.com/en/latest/cephadm/upgrade/#using-customized-container-images) · [Ceph 容器来源](https://docs.ceph.com/en/latest/install/containers/)
 
