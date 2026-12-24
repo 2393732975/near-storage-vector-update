@@ -1,6 +1,34 @@
 # 近存储向量更新项目交接
 
-项目为「基于近存储算子卸载的向量高效更新机制」。代码和正式报告以本仓库为准。本页的实验状态更新于 **2026-12-15 UTC**，实际运行状态须读取对应后台进程和结果目录。
+项目为「基于近存储算子卸载的向量高效更新机制」。代码和正式报告以本仓库为准。现网交接更新于 **2026-12-24 UTC**，接手时重新读取集群、后台进程和结果目录。
+
+## 现网状态与上线目标
+
+部署和功能验收使用原有四台物理服务器上的同一套 cephadm 集群，FSID 为 `c83da116-1e8b-11f1-933d-cd48aa44d216`。目标是在这套集群上实测项目的 OSD/CLS 优化与 Ceph 原生 RGW/LanceDB，并让两路实验都落到同一套 SSD 和同等副本策略。
+
+| 主机 | 管理地址 | 在役 OSD | 现场设备名 |
+| --- | --- | --- | --- |
+| n114 | 192.168.6.114 | `osd.2` | `/dev/sdb` |
+| n115 | 192.168.6.115 | `osd.3` | `/dev/sdb` |
+| n118 | 192.168.6.118 | `osd.0` | `/dev/sdc` |
+| n119 | 192.168.6.119 | `osd.4` | `/dev/sdb` |
+
+- 故障 `osd.1` 已从 cephadm、OSDMap 和 CRUSH 退役。`osd.2/3/4` 已沿用原编号重建为整盘 SSD，`osd.0` 继续在役。四 OSD 合计约 1,341 GiB。设备名用于定位，执行任何磁盘操作前复核序列号、LVM 和所属 FSID。
+- 现网核心守护进程已升级至 **Ceph Umbrella 21.2.2**，4 MON、2 MGR、4 OSD 版本收敛，最低 MON 和 OSD 发行版均为 Umbrella。四 OSD 均 `up/in`，各自可停检查通过，135 个 PG 全部 `active+clean`。保留 11 个旧 CephX 客户端身份的兼容告警。n114 的 MON 根文件系统约有 541 GiB 可用，接近 30% 空间告警线，阈值沿用现网值。n114 提供管理入口及监控。
+- 四台宿主已远程升级到 Ubuntu 22.04.5、Linux `5.15.0-217-generic`、Python 3.10.12，Docker 为 `28.2.0-rc.1`。重启后核对了原 SSH 主机密钥、管理地址、LVM 和 Docker。n114 的 `sudo -n ceph` 使用已复验的 Jammy 17.2.9 管理客户端。四台有旧 MLNX_OFED `openibd` 模块不匹配和网络启动等待超时记录，Ceph 的以太网 TCP 通信已验收。
+- 104 个池使用 `size=3/min_size=2`。经授权清理了 102 个历史项目实验池中的 1,089 个对象，保留池定义。`rbd` 的 1,000 个对象清单与四个正文样本一致，离线 `rados export` 归档位于 n115 的独立系统盘，已复验 SHA-256。归档清单见 n114 的 `/home/hhf/ceph-inplace-upgrade/maintenance-20261222-nO7L5d/offhost-archive.jsonl`。
+- 2026-12-23 在四节点现网用临时三副本池验收了 **Compute**。768 条向量、32 次覆盖、32 条查询，8 条覆盖验证查询全部命中新向量，Recall@10 为 100%，checker 零错误零告警。Jammy 测试构建显式使用其库目录和支持所需符号的系统 C++ 运行库，临时池已清理。物理验收原始结果见 n114 的 `/home/hhf/ceph-inplace-upgrade/physical-vector-deployment-20261224/squid-summary.json`。
+- Squid 现网的四个 OSD 镜像均缺少 `hnsw_global`，项目 OSD 路径在 `get_global_meta` 返回 `-1`。现网尚无 RGW 服务。OSD/CLS 优化与原生向量的现网验收均待完成。
+
+## 现网升级交接
+
+- 用户于 2026-12-24 明确接受符合验收要求的 Vampire 开发版，并要求部署在上述物理集群。**Squid → Umbrella 滚动升级已在原 FSID 完成并通过验收**，03:33 UTC 启动，执行证据及原数据读回见 `umbrella-final-verify.log` 和 `umbrella-verified-*.json`。固定 Umbrella 21.2.2 镜像为 `quay.io/ceph/ceph@sha256:f2b9ba5d37f385a605906d879ff33f680efcd7293f32739305e589a5a3cfdefb`。n115 直拉超时，通过 n114 传输同一镜像并以官方摘要重新验证。升级后原 `rbd` 的 1,000 个对象和四个正文样本一致，原池副本数及 autoscale 模式已复查。Cephadm 升级期自动静默的认证迁移提示已恢复。对 53 个当前对象数为零的实验 PG 执行了定向 deep-scrub，已清除 OSD 重启后重新上报的旧大 OMAP 统计，记录见 `umbrella-empty-omap-cleared.json`。
+- 接手时先运行 `sudo -n ceph orch upgrade status` 和 `sudo -n ceph versions`，再读取证据目录内的版本、健康及池配置。当前操作使用原维护授权和原数据盘。
+- 按 **Squid → Umbrella → Vampire 开发版** 分段推进。现网 cephadm 已明确拒绝 Squid 直接跨三代升级到 Vampire。当前已取得官方 CI 镜像 `quay.ceph.io/ceph-ci/ceph@sha256:03ee2aacdc77bd3530200b4527c79559a82d5b3948944e406fe9dd7a237f19bd`，版本为 `22.0.0-3028-gc4a2f304`，源码提交 `c4a2f3042fd4c3a01b6ca98ea1f4e36d7011af9d`。镜像包含 LanceDB 共享库，RGW 可读出 `rgw_s3vector_backend=rgw`。包身份与后端选项已核对，四节点真实 ANN 和数据恢复仍须验收。项目适配提交为 `fceec5dfe2936d6c3d909fd7365cbfb17c045c8d`（`vampire-compat` 分支），用该候选的匹配源码和运行环境构建 CLS 与客户端。
+- Vampire 官方基础镜像已在四台物理机按摘要运行版本探针，Umbrella 上执行 `orch upgrade check` 已识别这份基础镜像。项目适配版编译及五项 `make check` 通过，使用目标源码、同版 debugsource 提供的生成头、按目标环境探测生成的 `acconfig.h`、Ceph 指定的 Boost 1.87 和目标镜像中的运行库。插件 SHA-256 为 `8a3951ca254f0fe1c215c0852bafb28cb33a0c78dc6229b48ba34fc8079c3f30`。派生镜像在默认类目录添加插件，并确认 `lock` 和 RGW LanceDB 仍在。下一跳须以派生镜像摘要重新走 cephadm 检查及实际功能验收。
+- n114 开设仅面向本集群发布物的 OCI 镜像库 `192.168.6.114:5443`，使用 Distribution 3.1.5 和双向 TLS，四宿主分别生成客户端私钥。证书信任限定于各宿主的 `/etc/docker/certs.d/192.168.6.114:5443/`。派生镜像正在发布，完成后镜像库切换到只读，再以固定摘要在各宿主验收。镜像库配置与证书由 n114 的专用目录管理。
+- 升级前核对停写、独立备份、维护窗口、全节点镜像、健康状态和 runner 锁。每跳以相同 FSID、守护进程版本收敛、最低版本标记、四 OSD `up/in`、PG 全部 `active+clean` 及原数据读回放行。旧的每 owner 单副本配置是历史实验口径。新测试池按现网三副本策略核对实际主 OSD。
+- 在四个实际 OSD 的镜像默认类目录部署同版本 CLS，保留 Ceph 内置类。`devicehealth` 曾因替换整个类目录而缺失内置 `lock`，已修复。最终现网验收要证明项目实际发起 CLS 和多查询合批、覆盖及检索结果正确、checker 通过，也要在 Ceph 自带 RGW 中验证创建索引、写入、覆盖、删除和真实后台 ANN 建索引。每步落地后更新本页的运行版本、镜像摘要和验收记录。
 
 ## 项目目标与执行路径
 
@@ -35,13 +63,13 @@
 - **四数据集六组优化矩阵（24/24）已全部完成验收。** 相对同期取模、两级关基准，METIS + 两级聚合将平均更新延迟降低 **36.25%–53.53%**、P99 降低 **29.28%–44.90%**、吞吐提高 **56.95%–115.42%**、距离 CLS 调用减少 **69.05%–75.55%**，终态 Recall@10 均保持 **93.20%–97.06%**（同数据集六组内最大差 ≤ 0.16 pp），24 组 checker 均为零错误、零警告。
 - **布局与二级聚合存在关键交互效应。** 在 Text2Image10M、SIFT100M 和 Deep100M 上，取模布局开启二级聚合相对仅一级使 P99 回退 **+2.74% 至 +12.40%**（与 12-07 Deep100M 五组诊断中异步排队放大的机制一致）；而在 METIS 布局下，执行器平均排队时长下降 **51.2%–67.3%**，二级聚合在全部四个数据集上进一步将平均延迟降低 **6.97%–13.76%**、P99 降低 **6.89%–18.00%**。[四数据集六组正式报告](docs/reports/four-dataset-six-arm-evaluation-2026-12-15.md) · [GIST1M 对照](docs/reports/metis-gist1m-layout-evaluation-2026-11-30.md) · [Deep100M 诊断](docs/reports/phase5a-four-dataset-formal-ab-report-2026-10-27.md#deep100m-高召回五组诊断)
 
-## 本轮进度与接手方式
+## 历史实验进度与工件
 
 2026-12-15 UTC 记录：**24/24 组已全部结项验收**（GIST1M 6/6、Text2Image10M 6/6、SIFT100M 6/6、Deep100M 6/6），后台无运行中的实验进程，Ceph 集群已恢复 `135/135 active+clean`、`bluestore_slow_ops_warn_lifetime = 86400`，无残留 `BLUESTORE_SLOW_OP_ALERT`。
 
 - 四个数据集的最终归集目录分别为：GIST1M（见 [GIST1M 专项报告](docs/reports/metis-gist1m-layout-evaluation-2026-11-30.md#原始工件)）、Text2Image10M（`results/text2image10m-six-arm-resume-20261210T115147Z/`）、SIFT100M（`results/sift100m-six-arm-supervised-20261212T061136648444Z/`）、Deep100M（`results/deep100m-six-arm-supervised-20261214T202936492608Z/`）。各目录均含校验通过的 `summary.json`、`manifest.json` 与 `status.json`（`state: "completed"`）。
 - Text2Image10M、SIFT100M 与 Deep100M 均按重导入协议（`reimport`）执行，SIFT100M 与 Deep100M 由 `scripts/six_arm_supervisor.py` 与 `scripts/six_arm_checkpoint.py` 监督断点恢复与合规告警过期（严格遵循不屏蔽告警、`bluestore_slow_ops_warn_lifetime` 临时过期后立即恢复校验为 `86400`）。RADOS 快照已通过小规模回滚验证，保留用于后续重复实验按容量评估。
-- 下一步重点：在 METIS 布局下开展代表性多轮重复与零等待异步对比（验证 250 μs 等待窗口是否可进一步压低排队）、生成四数据集 24 组发布图表并补齐端到端 Compute 对照，随后开展持续更新并发检索实验，测量新版本可见时延与查询 P99。[四数据集六组正式报告](docs/reports/four-dataset-six-arm-evaluation-2026-12-15.md) · [实施方案](docs/optimization-implementation-plan.md)
+- 研究后续包括 METIS 多轮重复、零等待异步对照和持续更新并发检索场景。当前运维工作优先完成四节点双路径部署和功能验收。[四数据集六组正式报告](docs/reports/four-dataset-six-arm-evaluation-2026-12-15.md) · [实施方案](docs/optimization-implementation-plan.md)
 
 ## 源码和实验材料
 
@@ -60,7 +88,7 @@
 ## 实验机操作与仓库协作
 
 - 实验机仓库路径为 `/home/hhf/study/near-storage-vector-update`，数据集位于 `/home/hhf/datasets`。需要管理员权限时用 `sudo -n`。权限不足时保留原权限配置。密码、token 和 keyring 内容不得进入文档、日志输出或 Git。
-- 近期正式环境为 Ceph Quincy 17.2.8，四个 owner 分别落在 `osd.0/2/3/4`，退役盘对应 `osd.1` 为 down/out，实验池为单 PG、单副本。启动或恢复前核对现场 Ceph 版本、集群健康、PG、物理映射、剩余空间和 runner 锁。保持健康告警可见。
+- 启动或恢复前核对上文的现网 FSID、Ceph 版本、集群健康、PG、物理映射、剩余空间和 runner 锁 `results/.high-recall-experiment.lock`。保持健康告警可见。
 - 池初始化、清理和 CLS 部署会修改运行中的 Ceph，须有用户授权，并按实验手册验证目标。每轮记录 Git commit、CLS 哈希、Ceph 版本、数据集/图/布局哈希与参数、并发度、池和 PG 放置。保留原始日志、阶段指标和产物目录。
 - Git 变更前执行 `git status --short --branch`，保留其他工作树修改。按逻辑块实现并验证，检查 `git diff` 和 `git diff --check`，只暂存明确路径并核对 `git diff --cached --name-status`。提交格式为 `type(scope): imperative summary`，正文记录验证范围与限制。检查提交后正常推送到目标分支。
 - Git 只提交源码、文档、发布图表及配置示例。数据集、原始实验输出、凭据、机器配置和构建产物保留在仓库之外或 ignored 目录。实验历史归档保留文档、图表及原始数据索引。
