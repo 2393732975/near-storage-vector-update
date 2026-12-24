@@ -1,17 +1,21 @@
 # 现有四节点 Ceph 原地升级与 RGW/LanceDB 部署计划
 
-2026-12-24 UTC · 已完成整盘重建、第一跳 Squid 升级和四台宿主的 Ubuntu 22.04 升级。复用 n114、n115、n118、n119 和现有物理盘，在同一个 FSID 内调整 SSD 布局并执行 cephadm 原地升级。达到 Vampire 后启用 Ceph 原生 RGW/LanceDB，并部署近存储向量更新项目的兼容版本。项目和 RGW 对照所用的 Ceph 池均落到 SSD，使用同等的副本策略。部署状态、固定镜像摘要和实测证据见 [AGENTS.md](../AGENTS.md#现网升级交接)。
+2026-12-24 UTC · 已完成整盘重建、四台宿主的 Ubuntu 22.04 升级、**Quincy → Squid → Umbrella → Vampire 开发版** 全段原地滚动升级，以及**项目 OSD/CLS 四节点功能验收与单 zone 原生 RGW/LanceDB 部署验收**。复用 n114、n115、n118、n119 和现有物理盘，在同一个 FSID 内使两路向量方案均落到同一套 SSD 和同等三副本策略（`size=3/min_size=2`）。部署状态、固定镜像摘要和实测证据见 [AGENTS.md](../AGENTS.md#现网升级交接)。
 
 **滚动升级的放行条件见第 4 节。** 最初维护前，四个活动 OSD 均未通过 `ok-to-stop`。先解决单副本造成的重启阻塞，再逐盘改造。版本升级使用维护窗口内重新核对的 Ceph 健康、镜像和运行时结果。
 
-## 当前暂停点与续跑顺序
+## 当前进度与后续顺序
 
-2026-12-24 03:50 UTC，Squid → Umbrella 已在原四节点通过验收。Umbrella → Vampire 开发版已按用户要求暂停在 `1/21`。n114 活动 MGR 已更新，n115 备用 MGR、4 MON 和 4 OSD 仍运行 Umbrella 21.2.2。四 MON 在 quorum，四 OSD 均 `up/in`，135 个 PG 全部 `active+clean`。升级期的 `noautoscale` 与 Cephadm 认证提示静默仍有效。当前交付为计划与交接，待用户明确要求继续部署。
+2026-12-24 05:35 UTC，**四节点 Vampire 升级、项目 OSD/CLS 三副本功能验收及 n115 单 zone 原生 RGW/LanceDB 验收已全部完成并通过**。
 
-1. 使用 n114 证据目录 `/home/hhf/ceph-inplace-upgrade/physical-vector-deployment-20261224/` 的 `vampire-user-pause-*` 核对暂停状态、原 FSID、主备 MGR、镜像库、原数据基线和维护锁。细节见 [AGENTS.md](../AGENTS.md#现网升级交接)。
-2. 放行后使用 `sudo -n ceph orch upgrade resume` 继续现有任务。监视核心守护进程、MON quorum 和数据 PG。收敛后运行证据目录的 `verify-physical-release.py vampire`，同时确认升级期的 PG autoscale 标志和告警静默按原设置恢复。
-3. 在四个 OSD 核对类加载和写回复配置，再按第 5.1 节验证 Compute、CLS、METIS、两级聚合、写回复重放和覆盖后的检索。使用三副本临时池，核对实际主 OSD，保留 checker 和 RPC 统计。
-4. 按第 5.2 节在 n115 启用单 zone 原生 RGW，使用独立 TLS 入口和测试用户。确认 LanceDB 后端实际落在同一套 Ceph 池，完成精确点读、覆盖、删除、ANN 建索引及 RGW 重启读回后再开放实验。
+- **Vampire 滚动升级（05:21 UTC 收敛）**：续跑前将 n114 的 `quay.io/prometheus/node-exporter:v1.9.1` 导入 n115 修复了 `node-exporter.n115`。`verify-physical-release.py vampire` 通过：4 MON、2 MGR（n115 活动、n114 备用）、4 OSD、4 crash 均运行 Vampire `22.0.0-3028-gc4a2f304`（派生镜像 ID `df449e17ca6d`），`min_mon_release=22 (vampire)`、`require_osd_release=vampire`，原 `rbd` 1,000 对象清单和 4 个样本 SHA-256 一致，四 OSD `ok-to-stop` 全部通过，`noautoscale` 与告警静默已恢复，54 个零对象 `nsvu*` PG 的旧大 OMAP 统计已清除。
+- **项目四节点功能验收（05:31 UTC 通过）**：三副本临时池与最小权限客户端下，768 向量 / 32 更新 / 32 查询的 `compute`、`modulo`、`metis` 三组全部 0 失败 0 重试、初/终 checker 零错误零告警、8/8 覆盖 Top-1 命中、**Recall@10 = 100%**；`compute` 纯原生 RADOS（`40,708` 次、CLS `0`），`metis` 真实触发一级聚合（最大 `23` 候选/批）与二级微批（`15,039` 子请求 → `11,092` RPC，最多 `4` 子请求/RPC），`nsvu-cls-replay-probe` 返回 `pass`。临时池和客户端已全部清理（证据：`project-accept-c21lMRrU/summary.json`）。
+- **单 zone 原生 RGW/LanceDB 验收（05:35 UTC 通过）**：在 n115 部署 `rgw.nsvuvector.n115.phjboo`（TLS `https://192.168.6.115:9443`），确认 `rgw_s3vector_backend=rgw`、`rgw_s3vector_data_s3_bucket=false`、`rgw_s3vector_index_type=ivf_flat` 且启用 `s3vectors`。写入 768 向量后后台 ANN 收敛（`numIndexSegments=1`、`numIndexedRows=768`），6 个 RGW 池均落为三副本 `size=3/min_size=2`（`default.rgw.buckets.data` 写入 37 个对象）；覆盖 32 条后 **Recall@10 = 100%**（8/8 覆盖点读与 Top-1 一致）、删除生效；`ceph orch daemon restart --force` 验证容器 ID `db17b680ddd2 → d7db38f340cc` 重建后重启读回通过，测试向量桶已清理，RGW 服务在线（集群 110 池、327/327 PG `active+clean`）。
+
+后续工作：
+
+1. 审阅并合并 `vampire-compat` 分支（`fceec5d`）至 `main`，同步整理实验 runner 的 Vampire / 三副本集群参数绑定（参见第 5.3 节）。
+2. 按第 6 节推进 1 万至 10 万点容量与峰值校验，并开展 GIST1M 等规模下项目 OSD/CLS 与原生 RGW/LanceDB 的同盘同副本对比实验。
 
 ### 2026-12-22 第一阶段执行记录
 
