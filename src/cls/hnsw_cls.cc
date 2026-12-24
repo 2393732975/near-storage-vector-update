@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "nsvu/cls_methods.hpp"
 #include "nsvu/protocol.hpp"
 
 namespace {
@@ -1002,110 +1003,27 @@ int cls_cas_global_meta(cls_method_context_t hctx, ceph::bufferlist* in, ceph::b
 
 CLS_INIT(hnsw_global) {
   cls_handle_t h_class;
-  cls_method_handle_t h_store_vector;
-  cls_method_handle_t h_update_label_batch;
-  cls_method_handle_t h_cas_label;
-  cls_method_handle_t h_get_node_vector_batch;
-  cls_method_handle_t h_lookup_label_batch;
-  cls_method_handle_t h_get_node_adjacency_batch;
-  cls_method_handle_t h_distance_to_local_batch;
-  cls_method_handle_t h_distance_multi_query_batch;
-  cls_method_handle_t h_timed_noop;
-  cls_method_handle_t h_set_adjacency_batch;
-  cls_method_handle_t h_apply_edge_patch_batch;
-  cls_method_handle_t h_mark_node_stale;
-  cls_method_handle_t h_get_global_meta;
-  cls_method_handle_t h_cas_global_meta;
-  cls_method_handle_t h_reserve_insert_id;
-  cls_method_handle_t h_finalize_insert;
-
   cls_register("hnsw_global", &h_class);
-  cls_register_cxx_method(
-      h_class, "store_vector", CLS_METHOD_RD | CLS_METHOD_WR, cls_store_vector, &h_store_vector);
-  cls_register_cxx_method(
-      h_class,
-      "update_label_batch",
-      CLS_METHOD_RD | CLS_METHOD_WR,
-      cls_update_label_batch,
-      &h_update_label_batch);
-  cls_register_cxx_method(
-      h_class,
-      "cas_label",
-      CLS_METHOD_RD | CLS_METHOD_WR,
-      cls_cas_label,
-      &h_cas_label);
-  cls_register_cxx_method(
-      h_class,
-      "get_node_vector_batch",
-      CLS_METHOD_RD,
-      cls_get_node_vector_batch,
-      &h_get_node_vector_batch);
-  cls_register_cxx_method(
-      h_class,
-      "lookup_label_batch",
-      CLS_METHOD_RD,
-      cls_lookup_label_batch,
-      &h_lookup_label_batch);
-  cls_register_cxx_method(
-      h_class,
-      "get_node_adjacency_batch",
-      CLS_METHOD_RD,
-      cls_get_node_adjacency_batch,
-      &h_get_node_adjacency_batch);
-  cls_register_cxx_method(
-      h_class,
-      "distance_to_local_batch",
-      CLS_METHOD_RD,
-      cls_distance_to_local_batch,
-      &h_distance_to_local_batch);
-  cls_register_cxx_method(
-      h_class,
-      "distance_multi_query_batch",
-      CLS_METHOD_RD,
-      cls_distance_multi_query_batch,
-      &h_distance_multi_query_batch);
-  cls_register_cxx_method(
-      h_class,
-      "timed_noop",
-      CLS_METHOD_RD,
-      cls_timed_noop,
-      &h_timed_noop);
-  cls_register_cxx_method(
-      h_class,
-      "set_adjacency_batch",
-      CLS_METHOD_RD | CLS_METHOD_WR,
-      set_adjacency_common,
-      &h_set_adjacency_batch);
-  cls_register_cxx_method(
-      h_class,
-      "apply_edge_patch_batch",
-      CLS_METHOD_RD | CLS_METHOD_WR,
-      cls_apply_edge_patch_batch,
-      &h_apply_edge_patch_batch);
-  cls_register_cxx_method(
-      h_class,
-      "mark_node_stale",
-      CLS_METHOD_RD | CLS_METHOD_WR,
-      cls_mark_node_stale,
-      &h_mark_node_stale);
-  cls_register_cxx_method(
-      h_class, "get_global_meta", CLS_METHOD_RD, cls_get_global_meta, &h_get_global_meta);
-  cls_register_cxx_method(
-      h_class,
-      "reserve_insert_id",
-      CLS_METHOD_RD | CLS_METHOD_WR,
-      cls_reserve_insert_id,
-      &h_reserve_insert_id);
-  cls_register_cxx_method(
-      h_class,
-      "finalize_insert",
-      CLS_METHOD_RD | CLS_METHOD_WR,
-      cls_finalize_insert,
-      &h_finalize_insert);
-  cls_register_cxx_method(
-      h_class,
-      "cas_global_meta",
-      CLS_METHOD_RD | CLS_METHOD_WR,
-      cls_cas_global_meta,
-      &h_cas_global_meta);
+#ifdef NSVU_TYPED_CLS
+  ClassRegistrar<nsvu::cls::ClassId> registrar(h_class);
+#define NSVU_REGISTER_METHOD(tag, name, handler) \
+  { \
+    cls_method_handle_t handle; \
+    registrar.register_cxx_method(nsvu::cls::method::name, handler, &handle); \
+  }
+#else
+#define NSVU_FLAGS_RdTag CLS_METHOD_RD
+#define NSVU_FLAGS_RdWrTag (CLS_METHOD_RD | CLS_METHOD_WR)
+#define NSVU_REGISTER_METHOD(tag, name, handler) \
+  { \
+    cls_method_handle_t handle; \
+    cls_register_cxx_method(h_class, #name, NSVU_FLAGS_##tag, handler, &handle); \
+  }
+#endif
+  NSVU_CLS_METHODS(NSVU_REGISTER_METHOD)
+#undef NSVU_REGISTER_METHOD
+#ifndef NSVU_TYPED_CLS
+#undef NSVU_FLAGS_RdTag
+#undef NSVU_FLAGS_RdWrTag
+#endif
 }

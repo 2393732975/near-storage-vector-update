@@ -38,6 +38,8 @@
 #include "nsvu/baseline_observation.hpp"
 #include "nsvu/frontier.hpp"
 #include "nsvu/placement.hpp"
+#include "nsvu/ceph_connection.hpp"
+#include "nsvu/cls_client.hpp"
 #include "nsvu/protocol.hpp"
 
 namespace {
@@ -78,6 +80,7 @@ struct Config {
   std::string update_input;
   std::string input_format = "u8bin";
   std::string update_input_format = "u8bin";
+  nsvu::CephConnectionOptions ceph;
   std::string keyring;
   std::string meta_pool = "nsvu_meta";
   std::string owner_pool_prefix = "nsvu_owner_";
@@ -940,11 +943,11 @@ class CephFacade {
   }
 
   void Connect() {
-    int r = cluster_.init2("client.admin", "client", 0);
+    int r = cluster_.init2(cfg_.ceph.client.c_str(), "client", 0);
     if (r < 0) {
       throw std::runtime_error("cluster init failed");
     }
-    if ((r = cluster_.conf_read_file("/etc/ceph/ceph.conf")) < 0) {
+    if ((r = cluster_.conf_read_file(cfg_.ceph.conf.c_str())) < 0) {
       throw std::runtime_error("conf_read_file failed");
     }
     if (!cfg_.keyring.empty() &&
@@ -961,6 +964,7 @@ class CephFacade {
     if ((r = cluster_.connect()) < 0) {
       throw std::runtime_error("cluster connect failed");
     }
+    cfg_.ceph.VerifyFsid(cluster_);
 
     if ((r = cluster_.ioctx_create(cfg_.meta_pool.c_str(), meta_ioctx_)) < 0) {
       throw std::runtime_error("open meta pool failed");
@@ -1020,7 +1024,7 @@ class CephFacade {
     for (uint32_t attempt = 0; attempt <= cfg_.osd_op_retry_limit; ++attempt) {
       out->clear();
       const double t0 = now_sec();
-      r = ioctx.exec(oid, "hnsw_global", method, in, *out);
+      r = nsvu::cls::Exec(ioctx, oid, method, in, *out);
       const double rpc_seconds = now_sec() - t0;
       RecordExec(metrics, method, in, *out, rpc_seconds);
       RecordRpcTrace(metrics, "cls", method, ioctx.get_id(), oid,
@@ -5538,6 +5542,12 @@ Config ParseArgs(int argc, const char** argv) {
       cfg.update_input_format = next("--update-input-format");
     } else if (arg == "--keyring") {
       cfg.keyring = next("--keyring");
+    } else if (arg == "--ceph-conf") {
+      cfg.ceph.conf = next("--ceph-conf");
+    } else if (arg == "--ceph-client") {
+      cfg.ceph.client = next("--ceph-client");
+    } else if (arg == "--expected-fsid") {
+      cfg.ceph.expected_fsid = next("--expected-fsid");
     } else if (arg == "--meta-pool") {
       cfg.meta_pool = next("--meta-pool");
     } else if (arg == "--owner-pool-prefix") {

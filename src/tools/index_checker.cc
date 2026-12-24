@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "nsvu/placement.hpp"
+#include "nsvu/ceph_connection.hpp"
 #include "nsvu/protocol.hpp"
 
 namespace {
@@ -25,6 +26,7 @@ using ghnsw::GlobalMeta;
 using ghnsw::VectorRef;
 
 struct Config {
+  nsvu::CephConnectionOptions ceph;
   std::string keyring;
   std::string meta_pool = "nsvu_meta";
   std::string owner_pool_prefix = "nsvu_owner_";
@@ -564,6 +566,12 @@ Config ParseArgs(int argc, const char** argv) {
     };
     if (arg == "--keyring") {
       cfg.keyring = next("--keyring");
+    } else if (arg == "--ceph-conf") {
+      cfg.ceph.conf = next("--ceph-conf");
+    } else if (arg == "--ceph-client") {
+      cfg.ceph.client = next("--ceph-client");
+    } else if (arg == "--expected-fsid") {
+      cfg.ceph.expected_fsid = next("--expected-fsid");
     } else if (arg == "--meta-pool") {
       cfg.meta_pool = next("--meta-pool");
     } else if (arg == "--owner-pool-prefix") {
@@ -726,12 +734,13 @@ int Run(const Config& cfg) {
   const ghnsw::PlacementResolver placement(cfg.owners, cfg.points_per_object, 0, layout);
 
   librados::Rados cluster;
-  Ensure(cluster.init2("client.admin", "client", 0), "rados init");
-  Ensure(cluster.conf_read_file("/etc/ceph/ceph.conf"), "read ceph.conf");
+  Ensure(cluster.init2(cfg.ceph.client.c_str(), "client", 0), "rados init");
+  Ensure(cluster.conf_read_file(cfg.ceph.conf.c_str()), "read ceph.conf");
   if (!cfg.keyring.empty()) {
     Ensure(cluster.conf_set("keyring", cfg.keyring.c_str()), "set keyring");
   }
   Ensure(cluster.connect(), "cluster connect");
+  cfg.ceph.VerifyFsid(cluster);
 
   librados::IoCtx meta_ioctx;
   Ensure(cluster.ioctx_create(cfg.meta_pool.c_str(), meta_ioctx), "open meta pool");

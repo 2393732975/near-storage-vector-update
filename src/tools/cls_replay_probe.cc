@@ -11,11 +11,14 @@
 #include <stdexcept>
 #include <string>
 
+#include "nsvu/ceph_connection.hpp"
+#include "nsvu/cls_client.hpp"
 #include "nsvu/protocol.hpp"
 
 namespace {
 
 struct Config {
+  nsvu::CephConnectionOptions ceph;
   std::string keyring;
   std::string pool = "nsvu_meta";
   std::string oid = "hnsw.global.meta";
@@ -43,7 +46,7 @@ Reply Exec(
     const Request& request) {
   ceph::bufferlist input = ghnsw::EncodeRequest(envelope, request);
   ceph::bufferlist output;
-  CheckResult(ioctx.exec(oid, "hnsw_global", method, input, output), method);
+  CheckResult(nsvu::cls::Exec(ioctx, oid, method, input, output), method);
   ghnsw::RequestEnvelope response_envelope;
   Reply reply;
   CheckResult(
@@ -80,7 +83,7 @@ void ExecMutation(
     ceph::bufferlist& input) {
   ceph::bufferlist ignored_output;
   CheckResult(
-      ioctx.exec(oid, "hnsw_global", method, input, ignored_output), method);
+      nsvu::cls::Exec(ioctx, oid, method, input, ignored_output), method);
 }
 
 ghnsw::ReserveInsertReply ReadReservation(
@@ -127,6 +130,12 @@ Config ParseArgs(int argc, char** argv) {
     };
     if (arg == "--keyring") {
       config.keyring = next("--keyring");
+    } else if (arg == "--ceph-conf") {
+      config.ceph.conf = next("--ceph-conf");
+    } else if (arg == "--ceph-client") {
+      config.ceph.client = next("--ceph-client");
+    } else if (arg == "--expected-fsid") {
+      config.ceph.expected_fsid = next("--expected-fsid");
     } else if (arg == "--pool") {
       config.pool = next("--pool");
     } else if (arg == "--oid") {
@@ -161,10 +170,11 @@ int main(int argc, char** argv) {
   try {
     const Config config = ParseArgs(argc, argv);
     librados::Rados cluster;
-    CheckResult(cluster.init2("client.admin", "client", 0), "cluster init");
-    CheckResult(cluster.conf_read_file("/etc/ceph/ceph.conf"), "read config");
+    CheckResult(cluster.init2(config.ceph.client.c_str(), "client", 0), "cluster init");
+    CheckResult(cluster.conf_read_file(config.ceph.conf.c_str()), "read config");
     CheckResult(cluster.conf_set("keyring", config.keyring.c_str()), "set keyring");
     CheckResult(cluster.connect(), "cluster connect");
+    config.ceph.VerifyFsid(cluster);
     librados::IoCtx ioctx;
     CheckResult(cluster.ioctx_create(config.pool.c_str(), ioctx), "open pool");
 
