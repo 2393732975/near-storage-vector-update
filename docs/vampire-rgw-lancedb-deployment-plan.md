@@ -4,6 +4,15 @@
 
 **滚动升级的放行条件见第 4 节。** 最初维护前，四个活动 OSD 均未通过 `ok-to-stop`。先解决单副本造成的重启阻塞，再逐盘改造。版本升级使用维护窗口内重新核对的 Ceph 健康、镜像和运行时结果。
 
+## 当前暂停点与续跑顺序
+
+2026-12-24 03:50 UTC，Squid → Umbrella 已在原四节点通过验收。Umbrella → Vampire 开发版已按用户要求暂停在 `1/21`。n114 活动 MGR 已更新，n115 备用 MGR、4 MON 和 4 OSD 仍运行 Umbrella 21.2.2。四 MON 在 quorum，四 OSD 均 `up/in`，135 个 PG 全部 `active+clean`。升级期的 `noautoscale` 与 Cephadm 认证提示静默仍有效。当前交付为计划与交接，待用户明确要求继续部署。
+
+1. 使用 n114 证据目录 `/home/hhf/ceph-inplace-upgrade/physical-vector-deployment-20261224/` 的 `vampire-user-pause-*` 核对暂停状态、原 FSID、主备 MGR、镜像库、原数据基线和维护锁。细节见 [AGENTS.md](../AGENTS.md#现网升级交接)。
+2. 放行后使用 `sudo -n ceph orch upgrade resume` 继续现有任务。监视核心守护进程、MON quorum 和数据 PG。收敛后运行证据目录的 `verify-physical-release.py vampire`，同时确认升级期的 PG autoscale 标志和告警静默按原设置恢复。
+3. 在四个 OSD 核对类加载和写回复配置，再按第 5.1 节验证 Compute、CLS、METIS、两级聚合、写回复重放和覆盖后的检索。使用三副本临时池，核对实际主 OSD，保留 checker 和 RPC 统计。
+4. 按第 5.2 节在 n115 启用单 zone 原生 RGW，使用独立 TLS 入口和测试用户。确认 LanceDB 后端实际落在同一套 Ceph 池，完成精确点读、覆盖、删除、ANN 建索引及 RGW 重启读回后再开放实验。
+
 ### 2026-12-22 第一阶段执行记录
 
 - 开场保存了 MON map、OSDMap、CRUSH map、池配置、cephadm 服务规格和认证备份。取证和备份保存在宿主受控目录。

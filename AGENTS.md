@@ -14,7 +14,7 @@
 | n119 | 192.168.6.119 | `osd.4` | `/dev/sdb` |
 
 - 故障 `osd.1` 已从 cephadm、OSDMap 和 CRUSH 退役。`osd.2/3/4` 已沿用原编号重建为整盘 SSD，`osd.0` 继续在役。四 OSD 合计约 1,341 GiB。设备名用于定位，执行任何磁盘操作前复核序列号、LVM 和所属 FSID。
-- 现网核心守护进程已升级至 **Ceph Umbrella 21.2.2**，4 MON、2 MGR、4 OSD 版本收敛，最低 MON 和 OSD 发行版均为 Umbrella。四 OSD 均 `up/in`，各自可停检查通过，135 个 PG 全部 `active+clean`。保留 11 个旧 CephX 客户端身份的兼容告警。n114 的 MON 根文件系统约有 541 GiB 可用，接近 30% 空间告警线，阈值沿用现网值。n114 提供管理入口及监控。
+- **现网停在 Vampire 滚动升级的暂停点。** 4 MON、4 OSD 和 n115 备用 MGR 运行 Umbrella 21.2.2，n114 活动 MGR 运行 Vampire `22.0.0-3028-gc4a2f304`。四 MON 均在 quorum，四 OSD 均 `up/in`，135 个 PG 全部 `active+clean`。n114 的 MON 根文件系统约有 540 GiB 可用，接近 30% 空间告警线，阈值沿用现网值。
 - 四台宿主已远程升级到 Ubuntu 22.04.5、Linux `5.15.0-217-generic`、Python 3.10.12，Docker 为 `28.2.0-rc.1`。重启后核对了原 SSH 主机密钥、管理地址、LVM 和 Docker。n114 的 `sudo -n ceph` 使用已复验的 Jammy 17.2.9 管理客户端。四台有旧 MLNX_OFED `openibd` 模块不匹配和网络启动等待超时记录，Ceph 的以太网 TCP 通信已验收。
 - 104 个池使用 `size=3/min_size=2`。经授权清理了 102 个历史项目实验池中的 1,089 个对象，保留池定义。`rbd` 的 1,000 个对象清单与四个正文样本一致，离线 `rados export` 归档位于 n115 的独立系统盘，已复验 SHA-256。归档清单见 n114 的 `/home/hhf/ceph-inplace-upgrade/maintenance-20261222-nO7L5d/offhost-archive.jsonl`。
 - 2026-12-23 在四节点现网用临时三副本池验收了 **Compute**。768 条向量、32 次覆盖、32 条查询，8 条覆盖验证查询全部命中新向量，Recall@10 为 100%，checker 零错误零告警。Jammy 测试构建显式使用其库目录和支持所需符号的系统 C++ 运行库，临时池已清理。物理验收原始结果见 n114 的 `/home/hhf/ceph-inplace-upgrade/physical-vector-deployment-20261224/squid-summary.json`。
@@ -26,7 +26,9 @@
 - 接手时先运行 `sudo -n ceph orch upgrade status` 和 `sudo -n ceph versions`，再读取证据目录内的版本、健康及池配置。当前操作使用原维护授权和原数据盘。
 - 按 **Squid → Umbrella → Vampire 开发版** 分段推进。现网 cephadm 已明确拒绝 Squid 直接跨三代升级到 Vampire。当前已取得官方 CI 镜像 `quay.ceph.io/ceph-ci/ceph@sha256:03ee2aacdc77bd3530200b4527c79559a82d5b3948944e406fe9dd7a237f19bd`，版本为 `22.0.0-3028-gc4a2f304`，源码提交 `c4a2f3042fd4c3a01b6ca98ea1f4e36d7011af9d`。镜像包含 LanceDB 共享库，RGW 可读出 `rgw_s3vector_backend=rgw`。包身份与后端选项已核对，四节点真实 ANN 和数据恢复仍须验收。项目适配提交为 `fceec5dfe2936d6c3d909fd7365cbfb17c045c8d`（`vampire-compat` 分支），用该候选的匹配源码和运行环境构建 CLS 与客户端。
 - Vampire 官方基础镜像已在四台物理机按摘要运行版本探针，Umbrella 上执行 `orch upgrade check` 已识别这份基础镜像。项目适配版编译及五项 `make check` 通过，使用目标源码、同版 debugsource 提供的生成头、按目标环境探测生成的 `acconfig.h`、Ceph 指定的 Boost 1.87 和目标镜像中的运行库。插件 SHA-256 为 `8a3951ca254f0fe1c215c0852bafb28cb33a0c78dc6229b48ba34fc8079c3f30`。派生镜像在默认类目录添加插件，并确认 `lock` 和 RGW LanceDB 仍在。下一跳须以派生镜像摘要重新走 cephadm 检查及实际功能验收。
-- n114 开设仅面向本集群发布物的 OCI 镜像库 `192.168.6.114:5443`，使用 Distribution 3.1.5 和双向 TLS，四宿主分别生成客户端私钥。证书信任限定于各宿主的 `/etc/docker/certs.d/192.168.6.114:5443/`。派生镜像正在发布，完成后镜像库切换到只读，再以固定摘要在各宿主验收。镜像库配置与证书由 n114 的专用目录管理。
+- n114 开设仅面向本集群发布物的只读 OCI 镜像库 `192.168.6.114:5443`，使用 Distribution 3.1.5 和双向 TLS。系统级 `nsvu-image-registry.service` 已启用并以 hhf 运行，工作目录为证据目录下的 `registry/`。证书信任限定于各宿主的 `/etc/docker/certs.d/192.168.6.114:5443/`，客户端私钥分别留在各宿主。派生镜像为 `192.168.6.114:5443/nsvu/ceph@sha256:025d5855418b10b2acedfafdd83e807053a6fa5178003647b1559e8cf6ff6cb9`。cephadm 已从 Umbrella 识别这个固定摘要。升级前逐宿主核对镜像、插件哈希、内置类和 LanceDB。镜像库需要在后续守护进程重部署时可用。
+- Umbrella → Vampire 滚动升级于 03:49 UTC 启动，按用户要求暂停，03:50 UTC 复核为 `Upgrade paused`、`1/21`。四宿主均已验证派生镜像及插件哈希，n115 通过传输同一镜像内容再按固定摘要验证。启动前在 `osd` 段追加类加载条目 `hnsw_global`，并将 `osd_max_write_op_reply_len` 设置为 `128` 字节，见 `vampire-cls-config-*.json`。类目录和默认执行列表沿用发行版值。Cephadm 仍保留升级期的 `noautoscale` 标志及自动静默的认证迁移提示，后续完成该跳时复核恢复。暂停时的守护进程版本、PG、健康和升级状态见 `vampire-user-pause-*`。
+- 用户当前要求先完成计划，待用户明确要求继续后再进入部署。恢复时沿用已有升级任务，先核对镜像库、四主机、FSID、备份、PG、守护进程和 runner 锁，随后按 [现网部署计划](docs/vampire-rgw-lancedb-deployment-plan.md#当前暂停点与续跑顺序) 执行。RGW 服务尚未创建，项目 CLS 与原生向量的真实集群功能验收均待执行。
 - 升级前核对停写、独立备份、维护窗口、全节点镜像、健康状态和 runner 锁。每跳以相同 FSID、守护进程版本收敛、最低版本标记、四 OSD `up/in`、PG 全部 `active+clean` 及原数据读回放行。旧的每 owner 单副本配置是历史实验口径。新测试池按现网三副本策略核对实际主 OSD。
 - 在四个实际 OSD 的镜像默认类目录部署同版本 CLS，保留 Ceph 内置类。`devicehealth` 曾因替换整个类目录而缺失内置 `lock`，已修复。最终现网验收要证明项目实际发起 CLS 和多查询合批、覆盖及检索结果正确、checker 通过，也要在 Ceph 自带 RGW 中验证创建索引、写入、覆盖、删除和真实后台 ANN 建索引。每步落地后更新本页的运行版本、镜像摘要和验收记录。
 
