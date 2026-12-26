@@ -578,13 +578,15 @@ def run_nsvu_arm(args: argparse.Namespace, run_dir: Path, prep: dict[str, Any], 
                 "--num-vectors", str(args.num_base),
                 "--ef", str(args.ef_construction),
                 "--threads", "1",
+                "--import-workers", str(args.import_workers),
+                "--osd-op-timeout-seconds", str(args.osd_op_timeout_seconds),
                 "--index-cache", f"/hnsw_dir/{hnsw_path.name}",
                 "--index-cache-mode", "load",
                 "--payload-batch-bytes", str(args.import_payload_batch_bytes),
                 "--metrics-out", "import.json",
             ],
             extra_mounts=extra_mounts,
-            timeout=10800,
+            timeout=28800,
         )
         import_wall_s = round(time.monotonic() - t_imp, 3)
 
@@ -650,7 +652,7 @@ def run_nsvu_arm(args: argparse.Namespace, run_dir: Path, prep: dict[str, Any], 
                 "--metrics-out", "update.json",
             ],
             extra_mounts=extra_mounts,
-            timeout=10800,
+            timeout=21600,
         )
         update_wall_s = round(time.monotonic() - t_upd, 3)
 
@@ -660,7 +662,7 @@ def run_nsvu_arm(args: argparse.Namespace, run_dir: Path, prep: dict[str, Any], 
             "nsvu-index-checker",
             [*conn, *pool_flags, *layout_flags, "--output", "final-check.json"],
             extra_mounts=extra_mounts,
-            timeout=3600,
+            timeout=10800,
         )
         fin_chk = json.loads((arm_dir / "final-check.json").read_text())
         assert fin_chk["status"] == "pass" and fin_chk["errors"] == 0 and fin_chk["warnings"] == 0, fin_chk
@@ -789,6 +791,20 @@ def run_nsvu_arm(args: argparse.Namespace, run_dir: Path, prep: dict[str, Any], 
                 ceph_cmd("osd", "pool", "rm", pool, pool, "--yes-i-really-really-mean-it")
             except Exception as e:
                 print(f"[nsvu:{arm}] WARN cleanup pool {pool} failed: {e}", file=sys.stderr)
+        if created_pools and args.num_base >= 10_000_000:
+            # Wait for OSDs to reclaim deleted pool PGs/space before the next large arm starts
+            reclaim_deadline = time.monotonic() + 300.0
+            while time.monotonic() < reclaim_deadline:
+                try:
+                    df_now = ceph_json("df")
+                    rem_pools = {p["name"] for p in df_now.get("pools", [])}
+                    used_gib = df_now.get("stats", {}).get("total_used_raw_bytes", 0) / (1024**3)
+                    if not (rem_pools & set(created_pools)) and used_gib < 40.0:
+                        break
+                except Exception:
+                    pass
+                time.sleep(5.0)
+            time.sleep(10.0)
 
 
 def run_rgw_arm(args: argparse.Namespace, run_dir: Path, prep: dict[str, Any]) -> dict[str, Any]:
@@ -1155,6 +1171,8 @@ def main() -> None:
     parser.add_argument("--parallelism", type=int, default=4)
     parser.add_argument("--build-threads", type=int, default=16)
     parser.add_argument("--nsvu-pg-num", type=int, default=1)
+    parser.add_argument("--import-workers", type=int, default=1)
+    parser.add_argument("--osd-op-timeout-seconds", type=int, default=45)
     parser.add_argument("--import-payload-batch-bytes", type=int, default=16 * 1024 * 1024)
     parser.add_argument("--skip-initial-checker", action="store_true")
     parser.add_argument("--arms", default="rgw_lancedb,nsvu_compute,nsvu_osd_modulo,nsvu_osd_metis_l1l2")
