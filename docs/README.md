@@ -4,6 +4,7 @@
 
 ## 当前工作
 
+- [Ceph Vampire 四节点三副本双路径对照实验报告：NSVU vs 原生 RGW/LanceDB](reports/vampire-dual-path-nsvu-vs-rgw-lancedb-2026-12-26.md) 汇总 GIST10K/100K/1M、Text2Image10M、SIFT-1M、Deep-1M 四组同盘三副本实测结果、RGW $O(N^2)$ Upsert 与重建抖动分析及原始工件索引。
 - [现有 Ceph 原地升级与 RGW/LanceDB 部署计划](vampire-rgw-lancedb-deployment-plan.md) 记录四节点升级前整改、滚动版本路径、CLS 移植、原生向量验收和恢复步骤。
 - [四数据集对象布局与两级聚合六组对照实验报告](reports/four-dataset-six-arm-evaluation-2026-12-15.md) 汇总全部 24 个合格 case 的端到端性能、因子拆解、METIS 与二级聚合交互机制及原始工件入口。
 - [GIST1M 的 METIS 对象布局与两级聚合实验报告](reports/metis-gist1m-layout-evaluation-2026-11-30.md) 保存冻结图回放、同期布局对比和全部六组在线结果。

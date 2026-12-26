@@ -12,10 +12,10 @@
 - **项目四节点功能验收（05:31 UTC 通过）**：三副本临时池与最小权限客户端下，768 向量 / 32 更新 / 32 查询的 `compute`、`modulo`、`metis` 三组全部 0 失败 0 重试、初/终 checker 零错误零告警、8/8 覆盖 Top-1 命中、**Recall@10 = 100%**；`compute` 纯原生 RADOS（`40,708` 次、CLS `0`），`metis` 真实触发一级聚合（最大 `23` 候选/批）与二级微批（`15,039` 子请求 → `11,092` RPC，最多 `4` 子请求/RPC），`nsvu-cls-replay-probe` 返回 `pass`。临时池和客户端已全部清理（证据：`project-accept-c21lMRrU/summary.json`）。
 - **单 zone 原生 RGW/LanceDB 验收（05:35 UTC 通过）**：在 n115 部署 `rgw.nsvuvector.n115.phjboo`（TLS `https://192.168.6.115:9443`），确认 `rgw_s3vector_backend=rgw`、`rgw_s3vector_data_s3_bucket=false`、`rgw_s3vector_index_type=ivf_flat` 且启用 `s3vectors`。写入 768 向量后后台 ANN 收敛（`numIndexSegments=1`、`numIndexedRows=768`），6 个 RGW 池均落为三副本 `size=3/min_size=2`（`default.rgw.buckets.data` 写入 37 个对象）；覆盖 32 条后 **Recall@10 = 100%**（8/8 覆盖点读与 Top-1 一致）、删除生效；`ceph orch daemon restart --force` 验证容器 ID `db17b680ddd2 → d7db38f340cc` 重建后重启读回通过，测试向量桶已清理，RGW 服务在线（集群 110 池、327/327 PG `active+clean`）。
 
-后续工作：
+后续工作完成记录（2026-12-26 UTC）：
 
-1. 审阅并合并 `vampire-compat` 分支（`fceec5d`）至 `main`，同步整理实验 runner 的 Vampire / 三副本集群参数绑定（参见第 5.3 节）。
-2. 按第 6 节推进 1 万至 10 万点容量与峰值校验，并开展 GIST1M 等规模下项目 OSD/CLS 与原生 RGW/LanceDB 的同盘同副本对比实验。
+1. 已审阅并将 `vampire-compat` 分支（`fceec5d`）合入 `main`（`a79f72f`），新增统一双路径三副本测试驱动 [run-vampire-dual-path-benchmark.py](../scripts/run-vampire-dual-path-benchmark.py)。
+2. 已按第 6 节完成 GIST10K、GIST100K（默认与延迟单次 ANN）、GIST1M、Text2Image10M、SIFT-1M 与 Deep-1M 全部四组（`rgw_lancedb`、`nsvu_compute`、`nsvu_osd_modulo`、`nsvu_osd_metis_l1l2`）同盘三副本对照实验，完整结果与机制分析见 [Vampire 双路径对照实验报告](reports/vampire-dual-path-nsvu-vs-rgw-lancedb-2026-12-26.md)。
 
 ### 2026-12-22 第一阶段执行记录
 
